@@ -11,9 +11,11 @@
 | Developer worker | `workers/developer/` | Grounded code, sandbox scripts, ML, system checks, technical docs | Has `CLAUDE.md` plus bug-fix protocol and ML output convention |
 | Architect worker | `workers/architect/CLAUDE.md` | Technology and architecture proposals, no code | `CLAUDE.md` only |
 | Content worker | `workers/content/CLAUDE.md` | Research-grounded written deliverables, review | `CLAUDE.md` only; `.gitignore` reserves `workers/content/memory/` |
-| Researcher worker | `workers/researcher/CLAUDE.md` | Pre-task planning docs | `CLAUDE.md` only |
+| Researcher worker | `workers/researcher/CLAUDE.md`, `workers/RESEARCH_REPORT_PROTOCOL.md` | Pre-task planning docs; research reports from owner-approved sources (report mode) | `CLAUDE.md` plus report protocol; report mode has never run on a real task |
+| Scout worker | `workers/scout/CLAUDE.md` | Source discovery by web search for owner approval; no fetching | `CLAUDE.md` only; never run; key delivery and deny rules unverified |
 | docs_fetcher server | `servers/docs_fetcher/` | 11 MCP tools: source registries, fetch, search, crawl, stats | 436-line `server.py`, `pyproject.toml`, `uv.lock`; fix commits 3d96d6b, 5247a95 (per commit messages); no tracked tests |
 | system_monitor server | `servers/system_monitor/` | 5 read-only MCP tools plus 2 SessionStart hook scripts | 146-line `server.py`, `pyproject.toml`, `uv.lock`; no tracked tests |
+| web_search server | `servers/web_search/` | 1 read-only MCP tool (Brave Search API), scout only | 94-line `server.py`, `pyproject.toml`, `uv.lock` (`fastmcp>=3.2.0,<4`); 29 offline checks and stdio startup without a key (per build log); no live Brave call; no tracked tests |
 | Coordinator | `coordinator/` | Agent SDK loop: hop sequencing, 3-part acceptance check, Validator, HITL gates | Five modules, README with flags; **disabled by standing override** in `workers/MODE_SELECTION_PROTOCOL.md`; no tracked tests |
 | Pipeline | `pipeline/` | Five phase files and a run-contract spec | Phase files and `scripts/check_pipeline_run.py` exist; backfill rule added in 71b9b42 (per commit message) |
 | Maintenance scripts | `scripts/` | KB staleness, server freshness, markdown length, pipeline run checks | Four scripts; weekly schedule stated in `CLAUDE.md`, cron entry not tracked |
@@ -24,15 +26,15 @@
 
 | Claim | Evidence |
 |---|---|
-| Both MCP servers exist with the tools named in the docs | `servers/docs_fetcher/server.py` (11 tools), `servers/system_monitor/server.py` (5 tools) |
-| Servers are reproducibly pinned | `servers/*/uv.lock`, `servers/*/pyproject.toml` (`fastmcp>=3.2.0`) |
+| The three MCP servers exist with the tools named in the docs | `servers/docs_fetcher/server.py` (11 tools), `servers/system_monitor/server.py` (5 tools), `servers/web_search/server.py` (1 tool) |
+| Servers are reproducibly pinned | `servers/*/uv.lock`, `servers/*/pyproject.toml` (`fastmcp>=3.2.0`; `web_search`: `>=3.2.0,<4`) |
 | A coordinator implementation exists with an automated acceptance check (file exists, required sections, self-critique present) and a read-only Validator | `coordinator/acceptance.py`, `coordinator/orchestrator.py`, `coordinator/worker_registry.py` |
 | Coordinator mode is currently disabled | `workers/MODE_SELECTION_PROTOCOL.md` ("Standing override (active since 2026-09-28)") |
 | All five pipeline phase files exist and define their outputs | `pipeline/phases/01_research.md` to `05_publicize.md` |
 | A checker can verify a pipeline run's artifacts, ordering and the human gate | `scripts/check_pipeline_run.py` |
-| Four workers are defined | `workers/{developer,architect,content,researcher}/CLAUDE.md` |
+| Five workers are defined | `workers/{developer,architect,content,researcher,scout}/CLAUDE.md` |
 | Runtime state is excluded from version control; templates are tracked | `.gitignore`, `*_TEMPLATE.*`, `*.template.json` |
-| Build-out history: 52 commits, 2026-03-30 to 2026-09-28 | `git log` (e1ed54c to 5247a95) |
+| Build-out history: 58 commits, 2026-03-30 to 2026-10-14 | `git log` (e1ed54c to 528b48c) |
 
 ## Not yet evidenced
 
@@ -52,19 +54,19 @@
 - Enforcement is instruction-level. Test isolation in the pipeline is a rule unless the owner adds a `Read(pipeline/runs/**/holdback/**)` deny rule (`pipeline/PIPELINE.md`).
 - Workers can fetch only registered or briefed URLs; a failed fetch stops the task for a human decision (`workers/WORKER_STANDARDS.md`).
 - Developer does not self-execute scripts unless the brief says so, and writes only under `sandbox/`, `kb/`, `human-retrieved-sources/` and `../../output/` (`workers/developer/CLAUDE.md`).
+- The scout and `web_search` chain has never run live: the Brave key, the scout's deny rules on built-in tools, and key delivery in coordinator mode are unverified, and the Researcher's report mode has no real run (`workers/scout/CLAUDE.md`, `workers/RESEARCH_REPORT_PROTOCOL.md`).
 - Runtime state is local-only: a fresh clone has no kb, logs, outputs, registries, MCP config or hooks until set up from templates (`.gitignore`).
 - Rule markdown is capped at 100 non-empty lines per file (`TASTE.md`, `scripts/check_markdown_length.py`).
 - `coordinator/README.md` refers to `output/intermediate_outputs/coordinator-dev/coordinator_loop_architecture.md`, a local gitignored design doc that a fresh clone does not have (the README now says so).
 
 ## Track-record log
 
-| Date | Task type | Worker chain | Baseline | Claims fixed | How found | Used as deliverable | Harness issues |
-|---|---|---|---|---|---|---|---|
-| | | | | | | | |
+| Date | Task type | Worker chain | Baseline | Claims fixed | How found | Used as deliverable | Human touchpoints | Handed off | Extension needed | Recurrence | Harness issues |
+|---|---|---|---|---|---|---|---|---|---|---|---|
 
-Field values: Task type is research brief, comparison, presentation or case study, code from docs, or other. Baseline is by hand, plain Claude, or not done. Claims fixed is the number of unsupported or training-data claims corrected (0, 1-3, 4+). How found is harness flag, own reading, or source check. Used as deliverable is yes, partly, or no. Harness issues is free text with no client detail.
+Field values: Task type is research brief, comparison, presentation or case study, code from docs, or other. Baseline is by hand, plain Claude, or not done. Claims fixed is the number of unsupported or training-data claims corrected (0, 1-3, 4+). How found is harness flag, own reading, or source check. Used as deliverable is yes, partly, or no. Human touchpoints is where the owner intervened: source evaluation, scope or framing, acceptance, or other, with a rough count per category (for example "source 2, acceptance 1"). Handed off is how much of the task the owner did not touch: none, some, or most. Extension needed is whether the task needed a new tool or worker: no, yes (loop followed), or yes (loop skipped). Recurrence is whether a correction repeats a gap already fixed through the Worker Gap Protocol: no, yes, or unsure. Harness issues is free text with no client detail.
 
-Entries are added only by the repo owner and must be sanitized of client details. A hop-close step should prompt adding an entry.
+Entries are added by the repo owner, or by the Meta-Orchestrator with the owner's explicit approval, and must be sanitized of client details. A hop-close step should propose an entry.
 
 ## Last reviewed
 
