@@ -39,7 +39,7 @@
 | Quote and import checkers exist with tests | `scripts/check_grounding.py`, `scripts/check_imports.py`, `scripts/tests/` |
 | Write denies and sandboxed Bash blocked test writes from the worker folders | Track-record entries dated 2026-11-07 |
 | Fetch cap refuses over-budget fetches | Owner-run live check, Track-record entry dated 2026-11-07 |
-| 16 owner-reported, sanitized task outcomes | Track-record log |
+| 16 owner-reported, sanitized task outcomes | Owner's local Track-record log (not tracked) |
 
 ## Not yet evidenced
 
@@ -68,14 +68,11 @@
 
 ## Track-record log
 
-| Date | Task type | Worker chain | Baseline | Baseline estimate | Claims fixed | How found | Used as deliverable | Human touchpoints | Handed off | Extension needed | Recurrence | Coordinator-eligible | Error cost | Owner time | Eval result | Harness issues |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+Task outcomes are recorded in a local, gitignored log, `logs/TRACK_RECORD.md`. To start one, copy [`logs/TRACK_RECORD_TEMPLATE.md`](logs/TRACK_RECORD_TEMPLATE.md), which defines the columns, the field values and the rule for adding entries. Because the log is not tracked, nothing in it can be re-checked from the repo.
 
-Field values: Task type is research brief, comparison, presentation or case study, code from docs, multi-source investigation (scout and researcher chains with gap rounds, ending in a report or analysis), structured document (content deliverables that are not a presentation, brief or case study), tool extension (adding behaviour to an existing harness server or script under the Tool-Building Loop: grounding, Dry Run, tests, log entry), enforcement change (adding a rule-enforcing setting or check to the harness and verifying it live), bug fix (a defect found in use, then reproduced, isolated, fixed and tested; the fix and its tests are committed), or other. Baseline is by hand, plain Claude, or not done. Claims fixed is the number of unsupported or training-data claims corrected (0, 1-3, 4+). How found is harness flag, own reading, or source check. Used as deliverable is yes, partly, or no. Human touchpoints is where the owner intervened: source evaluation, scope or framing, acceptance, or other, with a rough count per category (for example "source 2, acceptance 1"). Handed off is how much of the task the owner did not touch: none, some, or most. Extension needed is whether the task needed a new tool or worker: no, yes (loop followed), or yes (loop skipped). Recurrence is whether a correction repeats a gap already fixed through the Worker Gap Protocol: no, yes, or unsure. Coordinator-eligible is whether the task met every "Coordinator mode — use when all of these hold" criterion in `workers/MODE_SELECTION_PROTOCOL.md` at brief time: yes, no, or unsure; only "yes" entries count toward its exit criteria 1 and 2. Error cost is the brief-time rating from `workers/MODE_SELECTION_PROTOCOL.md` (Error cost section), confirmed by the owner: low or high; use "not recorded" if not rated. Harness issues is free text with no client detail. Baseline estimate is the owner's estimate, in minutes, of how long the baseline would take, given at brief time; "n/a" when the baseline is not done. Owner time is the owner's rough active minutes across the whole task (briefing, running sessions, reviewing, deciding; not waiting), given at hop close. Both are "not recorded" for entries before 2026-11-07. Eval result is the outcome of a sampled baseline eval, as `preferred: harness|plain|neither; claims fixed h/p; minutes h/p` (see `workers/BASELINE_EVAL_PROTOCOL.md`); "declined" when an eval was offered and the owner declined; "n/a" when the task was not sampled or no eval was due.
+Maintainer's log, as of 2026-11-07: 16 sanitized, self-reported entries and 1 baseline eval. The "Evidenced" rows above that cite Track-record entries rest on this log.
 
-Entries are added by the repo owner, or by the Meta-Orchestrator with the owner's explicit approval, and must be sanitized of client details. A hop-close step should propose an entry.
-
-Revisit trigger: the 10-entry revisit ran on 2026-11-07. It compared `docs_fetcher` with built-in fetching (kept, after a live comparison), added tracked tests for `servers/docs_fetcher/`, added the Baseline estimate and Owner time fields, built `scripts/check_grounding.py`, and defined the baseline eval protocol (`workers/BASELINE_EVAL_PROTOCOL.md`, first eval run 2026-11-07). Done since: write-path deny rules in worker settings, a fetch-cap gate in `docs_fetcher`, an import-versus-kb checker, and a rule to run the grounding checker at acceptance. Nothing from that list is open. Next revisit: when 5 baseline evals have run or the log reaches 20 entries, whichever comes first (1 eval and 16 entries as of 2026-11-07).
+Revisit: the first revisit, at 10 entries, ran on 2026-11-07 and nothing from it is open (changes are in the commit history). The next one is due when 5 baseline evals have run or the log reaches 20 entries, whichever comes first.
 
 ## Last reviewed
 
