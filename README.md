@@ -81,4 +81,4 @@ Setup, operating modes, current state, the build-out timeline and design rationa
 
 ## Author
 
-Built by Magnus Lanoil · [LinkedIn](https://www.linkedin.com/in/magnus-lanoil/)
+Built by Magnus Lanoil · [Personal Website](https://m-lanoil.github.io/)
