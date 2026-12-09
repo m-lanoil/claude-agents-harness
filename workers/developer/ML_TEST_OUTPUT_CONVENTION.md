@@ -1,3 +1,6 @@
+---
+triggered_when: "before writing any output logic for an ML test script"
+---
 # ML Test Output Convention
 
 Every test script in this sandbox writes outputs into a versioned `output/run_YYYY-MM-DD_NNN/` subdirectory.

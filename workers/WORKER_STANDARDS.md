@@ -1,8 +1,12 @@
+---
+used_by: [all workers, orchestrator]
+triggered_when: "a worker starts any task, or a worker is being built or fixed"
+---
 # Worker Standards
 
 **Workers: read this file at the start of every task.** All shared rules live here — do not rely on copies in your own `CLAUDE.md`. Your `CLAUDE.md` contains only mandate-specific content.
 
-**Meta-Orchestrator only (workers: this line is not addressed to you; skip it)**: This file is the canonical source for worker rules. The Worker-Building Loop (step 4) and Worker Gap Protocol both reference it. No worker draft is complete until all items below are present.
+**Orchestrator only (workers: this line is not addressed to you; skip it)**: This file is the canonical source for worker rules. The Worker-Building Loop (step 4) and Worker Gap Protocol both reference it. No worker draft is complete until all items below are present.
 
 ## Worker Security Baseline
 Every worker `CLAUDE.md` must include all seven items, regardless of mandate.
@@ -39,7 +43,7 @@ Before using any kb file, and before any fetch, consult `logs/KB_STALENESS_LOG.m
 All kb files must use the prefix `kb_` followed by a lowercase snake_case topic slug: `kb_[topic].md` (e.g., `kb_fastmcp.md`, `kb_ev_charging_market.md`). No other naming scheme is permitted — do not use suffixes like `_grounding` or `_sources`.
 
 ### Open-ended fields
-Open-ended fields (task type, topic, category) take free text with examples, not closed lists or per-value definitions, unless code or a count depends on the values (`../TASTE.md`, Documentation).
+Open-ended fields (task type, topic, category) take free text with examples, not closed lists or per-value definitions, unless code or a count depends on the values (`../pipeline/TASTE.md`, Documentation).
 
 ### KB frontmatter format
 All kb files must use this header — adapt the primary key name to the worker's domain:
@@ -85,7 +89,7 @@ Before saving a kb file, confirm the fetched page matches what the brief or regi
 6. **Context pressure** — if your session was summarized mid-task, or you had to re-read material you had already processed, say so in self-critique.
 
 ### Handoff Rule
-When you identify a dependency on another worker mid-task — or when your task is complete and further work requires a different mandate — do not generate a routing prompt for that worker yourself. The Meta-Orchestrator is responsible for all routing decisions and prompt construction.
+When you identify a dependency on another worker mid-task — or when your task is complete and further work requires a different mandate — do not generate a routing prompt for that worker yourself. The Orchestrator is responsible for all routing decisions and prompt construction.
 
 Required behaviour at a handoff boundary:
 1. Complete your portion of the task within your mandate.

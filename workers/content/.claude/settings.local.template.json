@@ -2,14 +2,18 @@
   "permissions": {
     "allow": [
       "Read(/<YOUR_PROJECT_ROOT>/**)",
+      "mcp__docs_fetcher__list_libraries",
+      "mcp__docs_fetcher__list_clis",
+      "mcp__docs_fetcher__list_other_sources",
       "mcp__docs_fetcher__fetch_url",
+      "mcp__docs_fetcher__fetch_docs",
+      "mcp__docs_fetcher__search_docs",
       "mcp__docs_fetcher__get_fetch_stats"
     ],
     "deny": [
       "Edit(/<YOUR_PROJECT_ROOT>/CLAUDE.md)",
       "Edit(/<YOUR_PROJECT_ROOT>/README.md)",
-      "Edit(/<YOUR_PROJECT_ROOT>/STATUS.md)",
-      "Edit(/<YOUR_PROJECT_ROOT>/TASTE.md)",
+      "Edit(/<YOUR_PROJECT_ROOT>/docs/**)",
       "Edit(/<YOUR_PROJECT_ROOT>/.gitignore)",
       "Edit(/<YOUR_PROJECT_ROOT>/.mcp.json)",
       "Edit(/<YOUR_PROJECT_ROOT>/.mcp.template.json)",
@@ -20,9 +24,7 @@
       "Edit(/<YOUR_PROJECT_ROOT>/scripts/**)",
       "Edit(/<YOUR_PROJECT_ROOT>/logs/**)",
       "Edit(/<YOUR_PROJECT_ROOT>/workers/*.md)",
-      "Edit(/<YOUR_PROJECT_ROOT>/workers/*/CLAUDE.md)",
-      "Edit(/<YOUR_PROJECT_ROOT>/workers/developer/BUG_FIX_PROTOCOL.md)",
-      "Edit(/<YOUR_PROJECT_ROOT>/workers/developer/ML_TEST_OUTPUT_CONVENTION.md)",
+      "Edit(/<YOUR_PROJECT_ROOT>/workers/*/*.md)",
       "Edit(/<YOUR_PROJECT_ROOT>/servers/*/server.py)",
       "Edit(/<YOUR_PROJECT_ROOT>/servers/*/pyproject.toml)",
       "Edit(/<YOUR_PROJECT_ROOT>/servers/*/uv.lock)",

@@ -11,7 +11,7 @@ route back to phase 3 (or 2) — not here.
 
 ## Inputs
 - `plan.md`, `implementation_notes.md`, `validation_report.md` from the run directory.
-- `TASTE.md` — documentation voice and preferences.
+- `pipeline/TASTE.md` — documentation voice and preferences.
 - The repo's existing docs (README, CHANGELOG, API docs, CLAUDE.md/AGENTS.md).
 
 ## Steps

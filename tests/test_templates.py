@@ -16,7 +16,11 @@ REGISTRY_TEMPLATES = [
     "servers/docs_fetcher/libraries.template.json",
     "servers/docs_fetcher/other_sources.template.json",
 ]
-ALL_TEMPLATES = MCP_TEMPLATES + SETTINGS_TEMPLATES + WORKER_TEMPLATES + REGISTRY_TEMPLATES
+ORCHESTRATOR = "workers/orchestrator"
+ORCHESTRATOR_TEMPLATES = [f"{ORCHESTRATOR}/{t}" for t in SETTINGS_TEMPLATES]
+ALL_TEMPLATES = (
+    MCP_TEMPLATES + SETTINGS_TEMPLATES + ORCHESTRATOR_TEMPLATES + WORKER_TEMPLATES + REGISTRY_TEMPLATES
+)
 
 SERVER_DIRS = ["docs_fetcher", "system_monitor", "web_search"]
 
@@ -35,9 +39,9 @@ def server_tool_names(server):
 
 
 def workers_table():
-    """Parse the Workers table in CLAUDE.md into {worker_dir: [tool, ...]}."""
+    """Parse the orchestrator's Workers table into {worker_dir: [tool, ...]}."""
     table = {}
-    for line in (ROOT / "CLAUDE.md").read_text(encoding="utf-8").splitlines():
+    for line in (ROOT / ORCHESTRATOR / "CLAUDE.md").read_text(encoding="utf-8").splitlines():
         match = re.search(r"\./workers/(\w+)/", line)
         if not line.startswith("|") or not match:
             continue
@@ -61,7 +65,7 @@ def test_template_has_no_hardcoded_home_directory(relative):
     assert "/Users/" not in text and "/home/" not in text
 
 
-@pytest.mark.parametrize("relative", MCP_TEMPLATES + SETTINGS_TEMPLATES + WORKER_TEMPLATES)
+@pytest.mark.parametrize("relative", MCP_TEMPLATES + SETTINGS_TEMPLATES + ORCHESTRATOR_TEMPLATES + WORKER_TEMPLATES)
 def test_project_paths_use_the_placeholder_not_a_real_root(relative):
     text = (ROOT / relative).read_text(encoding="utf-8")
     assert str(ROOT) not in text
@@ -99,17 +103,30 @@ def test_scout_mcp_template_registers_only_web_search_with_env_reference_for_the
 # ------------------------------------------------------------ settings (root)
 
 
-def test_session_start_hooks_run_existing_scripts_and_never_fail_the_session():
-    entries = load(".claude/settings.template.json")["hooks"]["SessionStart"]
+@pytest.mark.parametrize(
+    "relative, expected",
+    [
+        (".claude/settings.template.json", ["health_check_hook.py"]),
+        (f"{ORCHESTRATOR}/.claude/settings.template.json", ["health_check_hook.py", "claude_md_reminder_hook.py"]),
+    ],
+)
+def test_session_start_hooks_run_existing_scripts_and_never_fail_the_session(relative, expected):
+    entries = load(relative)["hooks"]["SessionStart"]
     commands = [hook["command"] for entry in entries for hook in entry["hooks"]]
-    assert len(commands) == 2
+    assert len(commands) == len(expected)
     scripts = []
     for command in commands:
         assert command.rstrip().endswith("|| true")
         paths = [resolve(token) for token in command.split() if PLACEHOLDER in token]
         assert paths and all(p.exists() for p in paths), command
         scripts.append(paths[-1].name)
-    assert scripts == ["health_check_hook.py", "claude_md_reminder_hook.py"]
+    assert scripts == expected
+
+
+def test_orchestrator_local_template_can_reach_the_whole_repo_with_the_root_servers():
+    settings = load(f"{ORCHESTRATOR}/.claude/settings.local.template.json")
+    assert settings["permissions"]["additionalDirectories"] == [PLACEHOLDER]
+    assert set(settings["enabledMcpjsonServers"]) == set(load(".mcp.template.json")["mcpServers"])
 
 
 def test_root_local_template_enables_servers_from_the_root_mcp_template():

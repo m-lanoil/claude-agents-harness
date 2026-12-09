@@ -2,7 +2,7 @@
 """Read-only checks to run at the start of a docs refresh.
 
 Usage: python3 scripts/check_docs_state.py [PATH ...]
-With no paths, checks README.md, docs/OPERATOR_GUIDE.md and STATUS.md.
+With no paths, checks README.md, docs/OPERATOR_GUIDE.md and docs/STATUS.md.
 
 1. Commit hashes that do not resolve, or resolve but are not ancestors of HEAD.
 2. Lines that state current state (a checklist for the reviewer, not findings).
@@ -19,10 +19,10 @@ from datetime import date
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_TARGETS = ["README.md", "docs/OPERATOR_GUIDE.md", "STATUS.md"]
+DEFAULT_TARGETS = ["README.md", "docs/OPERATOR_GUIDE.md", "docs/STATUS.md"]
 REFRESH_LINE = (
     "To refresh the docs, ask Claude to refresh the README, operator guide or STATUS; "
-    "it follows workers/DOCS_REFRESH_PROTOCOL.md."
+    "it follows docs/protocols/DOCS_REFRESH_PROTOCOL.md."
 )
 
 WORD_SPLIT = r"[^0-9A-Za-z_]+"

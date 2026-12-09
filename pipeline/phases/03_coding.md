@@ -7,7 +7,7 @@ look at tests for the planned acceptance criteria — validation owns those.
 ## Inputs
 - `pipeline/runs/<task_slug>/plan.md` — the contract. Read it fully before writing code.
 - `pipeline/runs/<task_slug>/research.md` — version gotchas and reference findings, if present.
-- `TASTE.md` at repo root — style and judgment preferences.
+- `pipeline/TASTE.md` — style and judgment preferences.
 - The repo — match its existing conventions, naming, and idioms.
 
 ## Forbidden

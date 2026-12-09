@@ -67,7 +67,7 @@ def test_invalid_byte_file_with_100_lines_is_ok_and_exits_0(md):
 def test_other_files_are_listed_and_alerts_file_is_rewritten_with_an_invalid_byte(md):
     md.alerts_path.write_text("stale content from a previous run\n")
     md.put_bytes("CLAUDE.md", b"a\nb\n")
-    md.put_bytes("TASTE.md", body(3))
+    md.put_bytes("pipeline/TASTE.md", body(3))
     md.put_bytes("workers/a/CLAUDE.md", b"c\n")
     assert md.run() == 0
     text = md.alerts_path.read_text(encoding="utf-8")
@@ -76,7 +76,7 @@ def test_other_files_are_listed_and_alerts_file_is_rewritten_with_an_invalid_byt
     assert {row[0]: (row[1], row[2]) for row in md.rows()} == {
         "CLAUDE.md": ("2", "OK"),
         "workers/a/CLAUDE.md": ("1", "OK"),
-        "TASTE.md": ("3", "OK"),
+        "pipeline/TASTE.md": ("3", "OK"),
     }
 
 

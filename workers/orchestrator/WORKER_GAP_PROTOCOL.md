@@ -1,6 +1,7 @@
+---
+triggered_when: "the user reports a gap in a worker's behavior"
+---
 # Worker Gap Protocol
-
-Triggered when the user reports a gap in any worker's behavior.
 
 1. **Classify**: Security/auditability gap → fix `workers/WORKER_STANDARDS.md`. Reusable process gap → same. Worker-specific → that worker's `CLAUDE.md` only. If in doubt, treat as reusable.
 2. **Fix canonical source first**: Edit `workers/WORKER_STANDARDS.md` before touching any worker file.

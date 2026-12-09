@@ -1,7 +1,7 @@
+---
+triggered_when: "a task is a bug fix (incorrect behavior, broken output, unexpected error)"
+---
 # Bug Fix Protocol
-
-Used by: Developer Worker
-Triggered when: a task is a bug fix (incorrect behavior, broken output, unexpected error).
 
 ## Required Steps (in order — do not skip)
 

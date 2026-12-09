@@ -1,12 +1,12 @@
 # claude_agents
 
-A Claude Code harness for knowledge work (research briefs, technology and vendor comparisons, presentations, code written from library docs) that keeps output grounded in fetched sources rather than training data. A root `CLAUDE.md` makes the main session a Meta-Orchestrator: it classifies each task, drafts a task brief for human approval and routes it to one of five single-mandate workers, backed by three local MCP servers. Workers fetch only approved sources, report what they could not fetch, and end each deliverable with a self-critique that lists unsupported claims. The aim is to make ungrounded claims visible, not to prevent them; the operator stays the main safeguard. Grounding is an instruction to the model; writes to protected repo paths and worker Bash are enforced by settings, and the fetch cap by code for sessions launched with one. To measure whether it beats a plain Claude session, the repo includes a blinded baseline-eval protocol: the same task runs through the harness and through plain Claude, and the owner scores both outputs without knowing which is which. No result is stated for a worker until it has 5 evals ([`workers/BASELINE_EVAL_PROTOCOL.md`](workers/BASELINE_EVAL_PROTOCOL.md)).
+A Claude Code harness for knowledge work (research briefs, technology and vendor comparisons, presentations, code written from library docs) that keeps output grounded in fetched sources rather than training data. A session started in `workers/orchestrator/` is an Orchestrator: it classifies each task, drafts a task brief for human approval and routes it to one of five single-mandate workers, backed by three local MCP servers. Workers fetch only approved sources, report what they could not fetch, and end each deliverable with a self-critique that lists unsupported claims. The aim is to make ungrounded claims visible, not to prevent them; the operator stays the main safeguard. Grounding is an instruction to the model; writes to protected repo paths and worker Bash are enforced by settings, and the fetch cap by code for sessions launched with one. To measure whether it beats a plain Claude session, the repo includes a blinded baseline-eval protocol: the same task runs through the harness and through plain Claude, and the owner scores both outputs without knowing which is which. No result is stated for a worker until it has 5 evals ([`docs/protocols/BASELINE_EVAL_PROTOCOL.md`](docs/protocols/BASELINE_EVAL_PROTOCOL.md)).
 
 ## How it works
 
 ```mermaid
 flowchart TD
-    U[User request] --> M[Meta-Orchestrator: root CLAUDE.md]
+    U[User request] --> M[Orchestrator: workers/orchestrator]
     M --> C[Task Start Checklist: classify, mode, rules, plan]
     C --> B[Draft task brief: worker chain, output path, sections]
     B --> A{User approves?}
@@ -28,7 +28,7 @@ flowchart TD
 
 ## What this demonstrates
 
-- **Orchestrator and worker rule design.** One routing session that writes no application code (`CLAUDE.md`); a shared security baseline and hand-off rule every worker reads (`workers/WORKER_STANDARDS.md`, `workers/*_PROTOCOL.md`); one short rule file per mandate (`workers/{developer,architect,content,researcher,scout}/CLAUDE.md`).
+- **Orchestrator and worker rule design.** One routing session that writes no application code (`workers/orchestrator/CLAUDE.md`); a shared security baseline and hand-off rule every worker reads (`workers/WORKER_STANDARDS.md`, `workers/*_PROTOCOL.md`); one short rule file per mandate (`workers/{developer,architect,content,researcher,scout}/CLAUDE.md`).
 - **Three MCP servers.** `servers/docs_fetcher/` (11 tools: source registries, fetch, search, crawl, stats, with a fetch cap for sessions launched with `DOCS_FETCHER_MAX_URLS`), `servers/system_monitor/` (5 read-only tools plus 2 SessionStart hook scripts), `servers/web_search/` (1 read-only Brave Search tool, scout only); all pinned with `uv.lock` and `fastmcp>=3.2.0,<4`.
 - **Write denies and sandboxed Bash.** Per-worker settings templates deny writes to protected repo paths and sandbox Bash for the four workers that have it (`workers/*/.claude/settings.local.template.json`, verified live 2026-11-07).
 - **Agent SDK coordinator.** Hop sequencing, a 3-part acceptance check (file exists, required sections, self-critique present), a read-only Validator and human gates (`coordinator/`).
@@ -37,17 +37,17 @@ flowchart TD
 
 ## Evidence
 
-From "Proven (evidence)" in [`STATUS.md`](STATUS.md), last reviewed 2026-11-26. A dash means the row carries no date there.
+From "Proven (evidence)" in [`docs/STATUS.md`](docs/STATUS.md), last reviewed 2026-11-26. A dash means the row carries no date there.
 
 | Claim | Evidence | Date |
 |---|---|---|
 | The three MCP servers exist with the tools named in the docs | `servers/*/server.py` (11, 5 and 1 tools) | — |
 | Servers are reproducibly pinned | `servers/*/uv.lock`, `servers/*/pyproject.toml` | — |
 | A coordinator exists with an automated acceptance check and a read-only Validator | `coordinator/acceptance.py`, `coordinator/orchestrator.py`, `coordinator/worker_registry.py` | — |
-| Coordinator mode is available per task but lightly proven: 285 offline tests; 4 opt-in live tests passed (2 smoke tests, 2 with the real Developer and Scout options); ten live single-hop runs, nine Developer on internal tasks (one wrongly failed by a path-base defect, since fixed) and one Scout; no multi-hop chain has run live; the blocked-fetch resume has not run live | `workers/MODE_SELECTION_PROTOCOL.md`, `coordinator/tests/`, owner's Track-record entries | Override lifted 2026-11-09; Developer runs 2026-11-12, 2026-11-20 and 2026-11-26; Scout run 2026-11-13; live tests 2026-11-20 and 2026-11-26 |
+| Coordinator mode is available per task but lightly proven: 285 offline tests; 4 opt-in live tests passed (2 smoke tests, 2 with the real Developer and Scout options); ten live single-hop runs, nine Developer on internal tasks (one wrongly failed by a path-base defect, since fixed) and one Scout; no multi-hop chain has run live; the blocked-fetch resume has not run live | `workers/orchestrator/MODE_SELECTION_PROTOCOL.md`, `coordinator/tests/`, owner's Track-record entries | Override lifted 2026-11-09; Developer runs 2026-11-12, 2026-11-20 and 2026-11-26; Scout run 2026-11-13; live tests 2026-11-20 and 2026-11-26 |
 | All five pipeline phase files exist and define their outputs | `pipeline/phases/01_research.md` to `05_publicize.md` | — |
 | A checker can verify a pipeline run's artifacts, ordering and the human gate | `scripts/check_pipeline_run.py` | — |
-| Five workers are defined | `workers/*/CLAUDE.md` | — |
+| Five workers are defined | `workers/{developer,architect,content,researcher,scout}/CLAUDE.md` | — |
 | Runtime state is excluded from version control; templates are tracked | `.gitignore`, `*_TEMPLATE.*`, `*.template.json` | — |
 | Build-out history: 171 commits | `git rev-list --count 2862621` (e4f93d5 to 2862621; a snapshot) | 2026-03-30 to 2026-11-26 |
 | `docs_fetcher` has offline tests | 174 passed, `servers/docs_fetcher/tests/` | — |
@@ -56,7 +56,7 @@ From "Proven (evidence)" in [`STATUS.md`](STATUS.md), last reviewed 2026-11-26. 
 | Fetch cap refuses over-budget fetches | Owner-run live check, Track-record entry | 2026-11-07 |
 | Owner-reported, sanitized task outcomes | Owner's local Track-record log (not tracked) | — |
 
-What is not shown, including success rates, cost per task and any end-to-end pipeline run: "Not yet evidenced" in [`STATUS.md`](STATUS.md).
+What is not shown, including success rates, cost per task and any end-to-end pipeline run: "Not yet evidenced" in [`docs/STATUS.md`](docs/STATUS.md).
 
 ## Repo map
 

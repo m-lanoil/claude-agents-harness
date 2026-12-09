@@ -85,12 +85,12 @@ def test_blank_lines_do_not_count_toward_the_limit(md):
 
 def test_one_file_over_limit_fails_the_run_but_all_files_are_listed(md):
     md.put("CLAUDE.md", 10)
-    md.put("TASTE.md", 150)
+    md.put("pipeline/TASTE.md", 150)
     md.put("workers/a/CLAUDE.md", 20)
     assert md.run() == 1
     assert {row[0]: row[2] for row in md.rows()} == {
         "CLAUDE.md": "OK",
-        "TASTE.md": "OVER_LIMIT",
+        "pipeline/TASTE.md": "OVER_LIMIT",
         "workers/a/CLAUDE.md": "OK",
     }
 
@@ -118,7 +118,7 @@ def test_only_files_matching_the_patterns_are_checked(md):
 
 
 def test_rows_follow_pattern_order_then_sorted_within_a_pattern(md):
-    md.put("TASTE.md", 1)
+    md.put("pipeline/TASTE.md", 1)
     md.put("workers/zeta/CLAUDE.md", 1)
     md.put("workers/alpha/CLAUDE.md", 1)
     md.put("CLAUDE.md", 1)
@@ -127,7 +127,7 @@ def test_rows_follow_pattern_order_then_sorted_within_a_pattern(md):
         "CLAUDE.md",
         "workers/alpha/CLAUDE.md",
         "workers/zeta/CLAUDE.md",
-        "TASTE.md",
+        "pipeline/TASTE.md",
     ]
 
 

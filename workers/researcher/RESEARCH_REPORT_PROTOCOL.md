@@ -1,7 +1,8 @@
+---
+triggered_when: "the task brief sets 'Output mode: research report'"
+---
 # Research Report Protocol
 
-Used by: Researcher worker
-Triggered when: the task brief sets "Output mode: research report"
 All Researcher rules (URL gate, grounding, kb files, sandbox, fetch budget) apply unchanged. This protocol adds the evidence tracking and the report format.
 
 ## Inputs
