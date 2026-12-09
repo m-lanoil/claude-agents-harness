@@ -9,6 +9,8 @@
       "mcp__docs_fetcher__fetch_docs",
       "mcp__docs_fetcher__search_docs",
       "mcp__docs_fetcher__get_fetch_stats",
+      "mcp__doc_render__render_document",
+      "mcp__doc_render__recalculate_spreadsheet",
       "Skill(document-skills:pdf)",
       "Skill(document-skills:docx)",
       "Skill(document-skills:pptx)",
@@ -30,6 +32,7 @@
       "Edit(/<YOUR_PROJECT_ROOT>/workers/*.md)",
       "Edit(/<YOUR_PROJECT_ROOT>/workers/*/*.md)",
       "Edit(/<YOUR_PROJECT_ROOT>/workers/content/doc_env/**)",
+      "Edit(/<YOUR_PROJECT_ROOT>/workers/*/.mcp.json)",
       "Edit(/<YOUR_PROJECT_ROOT>/servers/*/server.py)",
       "Edit(/<YOUR_PROJECT_ROOT>/servers/*/pyproject.toml)",
       "Edit(/<YOUR_PROJECT_ROOT>/servers/*/uv.lock)",
@@ -40,7 +43,8 @@
     ]
   },
   "enabledMcpjsonServers": [
-    "docs_fetcher"
+    "docs_fetcher",
+    "doc_render"
   ],
   "disabledMcpjsonServers": [
     "system_monitor"
@@ -52,6 +56,10 @@
     "filesystem": {
       "allowWrite": [
         "<YOUR_PROJECT_ROOT>/output"
+      ],
+      "denyWrite": [
+        "<YOUR_PROJECT_ROOT>/workers/content/doc_env",
+        "<YOUR_PROJECT_ROOT>/workers/content/.mcp.json"
       ]
     }
   },

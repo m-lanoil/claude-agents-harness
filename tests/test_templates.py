@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PLACEHOLDER = "<YOUR_PROJECT_ROOT>"
 WORKERS = ["architect", "content", "developer", "researcher", "scout"]
 
-MCP_TEMPLATES = [".mcp.template.json", "workers/scout/.mcp.template.json"]
+MCP_TEMPLATES = [".mcp.template.json", "workers/content/.mcp.template.json", "workers/scout/.mcp.template.json"]
 SETTINGS_TEMPLATES = [".claude/settings.template.json", ".claude/settings.local.template.json"]
 WORKER_TEMPLATES = [f"workers/{w}/.claude/settings.local.template.json" for w in WORKERS]
 REGISTRY_TEMPLATES = [
@@ -22,7 +22,7 @@ ALL_TEMPLATES = (
     MCP_TEMPLATES + SETTINGS_TEMPLATES + ORCHESTRATOR_TEMPLATES + WORKER_TEMPLATES + REGISTRY_TEMPLATES
 )
 
-SERVER_DIRS = ["docs_fetcher", "system_monitor", "web_search"]
+SERVER_DIRS = ["doc_render", "docs_fetcher", "system_monitor", "web_search"]
 
 
 def load(relative):
@@ -98,6 +98,15 @@ def test_scout_mcp_template_registers_only_web_search_with_env_reference_for_the
     servers = load("workers/scout/.mcp.template.json")["mcpServers"]
     assert set(servers) == {"web_search"}
     assert servers["web_search"]["env"] == {"BRAVE_SEARCH_API_KEY": "${BRAVE_SEARCH_API_KEY}"}
+
+
+def test_content_mcp_template_registers_only_doc_render():
+    assert set(load("workers/content/.mcp.template.json")["mcpServers"]) == {"doc_render"}
+
+
+def test_content_shell_cannot_change_what_runs_outside_its_sandbox():
+    deny = load("workers/content/.claude/settings.local.template.json")["sandbox"]["filesystem"]["denyWrite"]
+    assert {f"{PLACEHOLDER}/workers/content/doc_env", f"{PLACEHOLDER}/workers/content/.mcp.json"} <= set(deny)
 
 
 # ------------------------------------------------------------ settings (root)
