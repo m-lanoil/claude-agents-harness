@@ -389,3 +389,13 @@ def test_mislabelled_hyperlink_used_to_load_content_is_refused(topic, body):
     }
     with pytest.raises(ToolError, match="external reference"):
         check(topic, "a.docx", parts)
+
+
+@pytest.mark.parametrize(
+    "formula",
+    ["'a\"b'!A1&WEBSERVICE(\"http://example.invalid\")", "'a\"b'!A1&cmd|'x'!A1"],
+)
+def test_quote_in_a_sheet_name_cannot_hide_a_call(topic, formula):
+    sheet = f"<worksheet><c><f>{escape(formula, quote=False)}</f></c></worksheet>"
+    with pytest.raises(ToolError, match="formula"):
+        check(topic, "a.xlsx", {"xl/worksheets/sheet1.xml": sheet})

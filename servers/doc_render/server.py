@@ -182,10 +182,23 @@ def check_relationships(root: ET.Element, source: ET.Element | None):
             refuse(f"external reference: {target[:100]}")
 
 
+def unquoted(formula: str) -> str:
+    """The formula without its "strings" and 'quoted names'."""
+    code, quote = [], ""
+    for char in formula:
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "\"'":
+            quote = char
+        else:
+            code.append(char)
+    return "".join(code)
+
+
 def check_formula(text: str):
     compact = "".join(text.split()).upper()
-    # Calls and DDE pipes count only outside "string literals"; URLs count anywhere.
-    code = "".join(compact.split('"')[::2])
+    # Calls and DDE pipes count only outside quotes; addresses count anywhere.
+    code = unquoted(compact)
     if any(call in code for call in BLOCKED_CALLS):
         refuse(f"formula that can reach outside the file: {text[:100]}")
     if "FILE:" in compact or "'HTTP" in compact or "'FTP" in compact or "|" in code:
