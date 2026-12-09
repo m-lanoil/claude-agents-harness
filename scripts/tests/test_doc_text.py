@@ -118,3 +118,8 @@ def test_checker_refuses_a_damaged_document(cg, tmp_path, capsys):
     (tmp_path / "kb").mkdir()
     assert cg.main([str(deliverable), "--kb", str(tmp_path / "kb")]) == 2
     assert "could not read" in capsys.readouterr().out
+
+
+def test_pptx_line_break_separates_words(dt, tmp_path):
+    xml = f"<p {A}><a:p><a:r><a:t>Key</a:t></a:r><a:br/><a:r><a:t>Findings</a:t></a:r></a:p></p>"
+    assert dt.read_text(package(tmp_path / "a.pptx", {"ppt/slides/slide1.xml": xml})) == "Key Findings"

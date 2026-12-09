@@ -52,7 +52,13 @@ def _pptx(archive):
     names += _numbered(archive, r"ppt/notesSlides/notesSlide(\d+)\.xml")
     for name in names:
         for paragraph in _xml(archive, name).iter(f"{A}p"):
-            yield "".join(node.text or "" for node in paragraph.iter(f"{A}t"))
+            parts = []
+            for node in paragraph.iter():
+                if node.tag == f"{A}t":
+                    parts.append(node.text or "")
+                elif node.tag == f"{A}br":
+                    parts.append(" ")
+            yield "".join(parts)
 
 
 def _xlsx(archive):
