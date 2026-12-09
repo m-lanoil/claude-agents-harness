@@ -62,6 +62,14 @@ def _pptx(archive):
 
 
 def _xlsx(archive):
+    """Sheet names, then cells. A workbook with no cell text still counts as empty."""
+    cells = [value for value in _cells(archive) if value.strip()]
+    if cells and "xl/workbook.xml" in archive.namelist():
+        yield from (sheet.get("name", "") for sheet in _xml(archive, "xl/workbook.xml").iter(f"{S}sheet"))
+    yield from cells
+
+
+def _cells(archive):
     shared = []
     if "xl/sharedStrings.xml" in archive.namelist():
         for item in _xml(archive, "xl/sharedStrings.xml").iter(f"{S}si"):
