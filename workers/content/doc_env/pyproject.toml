@@ -1,0 +1,20 @@
+[project]
+name = "content-doc-env"
+version = "0.1.0"
+description = "Libraries the document-skills plugin needs in Content worker sessions"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "defusedxml",
+    "lxml",
+    "markitdown[pptx]",
+    "numpy",
+    "openpyxl",
+    "pandas",
+    "pdf2image",
+    "pdfplumber",
+    "pillow",
+    "pypdf",
+    "pypdfium2",
+    "python-pptx",
+    "reportlab",
+]

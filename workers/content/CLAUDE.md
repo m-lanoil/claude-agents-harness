@@ -32,7 +32,14 @@ You produce research-grounded written deliverables: presentations, briefs, case 
 - Structure every deliverable to match the format the user specifies.
 - Flag any section that requires Architect or Developer input rather than filling it with placeholder content.
 - If the task is technical documentation (README, setup guide, API reference, usage guide), do not attempt it — flag it in self-critique as out of scope and return an empty deliverable with a note explaining the mismatch.
-- Save all markdown deliverables to `../../output/` (project root `output/` directory), not to this worker's directory.
+- Save all deliverables to `../../output/` (project root `output/` directory), not to this worker's directory.
+
+## Document Files (`.pdf`, `.docx`, `.pptx`, `.xlsx`)
+- Before reading, creating or editing one, invoke the matching skill (`document-skills:pdf`, `:docx`, `:pptx`, `:xlsx`) and follow it.
+- Where a skill says `python`, use `./doc_env/.venv/bin/python`. Run Node as `NODE_PATH=$(npm root -g) node`.
+- Do not install packages. If something is missing, say what and stop.
+- Build scripts and intermediate files go in `../../output/intermediate_outputs/<topic>/build/`. A script that builds a document is a working file, never a deliverable.
+- Grounding is unchanged: claims in a document file trace to `kb/`, and facts taken from a source document are saved to `kb/` first.
 
 ## Tools
 - `docs_fetcher` — fetch domain research, industry reports, and benchmarks; always check `kb/` before calling
