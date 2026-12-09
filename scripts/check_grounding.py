@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """List quoted strings in a deliverable that do not appear in the saved sources.
 
-Usage: python3 check_grounding.py <deliverable.md> --kb <dir> [--also <path> ...]
+Usage: python3 check_grounding.py <deliverable> --kb <dir> [--also <path> ...]
                                   [--ignore <file>] [--min-len 8]
 Exit codes: 0 nothing unmatched, 1 unmatched quotes, 2 bad invocation.
 
@@ -11,10 +11,14 @@ Pass only the sources the deliverable cites: a quote counts as matched if any fi
 against named files, point --kb at an empty directory and give each file with --also.
 Not checked: attribution (who said it, or which source it came from),
 paraphrase, and numbers.
+The deliverable and --also files may be .md, .docx, .pptx, .xlsx or .pdf (see doc_text.py). For
+document files, line numbers refer to the extracted text.
 """
 import argparse
 import re
 from pathlib import Path
+
+import doc_text
 
 DOUBLE_QUOTED = re.compile(r'"([^"]*)"')
 ELLIPSIS = re.compile(r"\[\.\.\.\]|\[…\]|\.\.\.|…")
@@ -116,7 +120,7 @@ def classify(quote, sources, lowered, ignored):
 
 def load_sources(kb_dir, also):
     paths = sorted(kb_dir.rglob("*.md")) + list(also)
-    return [normalise(p.read_text(encoding="utf-8", errors="replace")) for p in paths]
+    return [normalise(doc_text.read_text(p, errors="replace")) for p in paths]
 
 
 def load_ignore(path):
@@ -165,7 +169,7 @@ def build_parser():
         prog="check_grounding.py",
         description="List quoted strings in a deliverable that are not in the saved sources.",
     )
-    parser.add_argument("deliverable", help="markdown file to check")
+    parser.add_argument("deliverable", help="markdown or document file to check")
     parser.add_argument("--kb", required=True, help="directory searched recursively for .md sources")
     parser.add_argument("--also", action="append", default=[], help="extra source file (repeatable)")
     parser.add_argument("--ignore", help="file of exact strings to skip, one per line")
@@ -195,7 +199,12 @@ def main(argv=None):
     if args.min_len < 1:
         problems.append("--min-len must be at least 1")
     if not problems:
-        sources = load_sources(kb_dir, also)
+        try:
+            text = doc_text.read_text(deliverable, errors="replace")
+            sources = load_sources(kb_dir, also)
+        except doc_text.ExtractionError as exc:
+            print(f"error: {exc}")
+            return 2
         if not sources:
             problems.append(f"no .md sources under {kb_dir} and no --also files")
     if problems:
@@ -204,7 +213,6 @@ def main(argv=None):
         return 2
 
     ignored = load_ignore(ignore_path) if ignore_path else set()
-    text = deliverable.read_text(encoding="utf-8", errors="replace")
     results = check(text, sources, ignored, args.min_len)
     for line in build_report(results, len(sources)):
         print(line)

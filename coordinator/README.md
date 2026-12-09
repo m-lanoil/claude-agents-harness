@@ -111,6 +111,10 @@ Use `../../output/...` notation so the path resolves correctly from the worker c
 | Final deliverable | `output/final_outputs/<topic>/` | `../../output/final_outputs/<topic>/report.md` |
 | Intermediate hop files and brief records (auto-managed) | `output/intermediate_outputs/<topic>/` | *(set by coordinator)* |
 
+The required-section scan reads `.docx`, `.pptx`, `.xlsx` and `.pdf` deliverables through
+`scripts/doc_text.py` (`.pdf` needs `pdftotext`). The Validator does not use it yet, and workers are
+not granted the tools to produce these formats in coordinator mode.
+
 Final deliverables must include a **topic subfolder** (e.g. `<client-name>/`, `<project-name>/`)
 — reuse an existing one under `output/final_outputs/` where it fits rather than writing loose
 to the top level. See `CLAUDE.md` → Output Conventions.

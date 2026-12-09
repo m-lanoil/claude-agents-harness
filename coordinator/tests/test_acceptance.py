@@ -7,6 +7,7 @@ Run from the repo root:
     uv run --with claude-agent-sdk --with pytest python -m pytest coordinator/tests
 """
 import json
+import zipfile
 
 import pytest
 
@@ -265,3 +266,29 @@ def test_non_utf8_deliverable_with_required_sections_fails_cleanly(tmp_path):
     check = acceptance_check(_result(binary), _routing(binary, ["Summary"]))
     assert not check.passed
     assert check.file_exists
+
+
+def _docx(path, text):
+    ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(
+            "word/document.xml",
+            f'<w:document xmlns:w="{ns}"><w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>',
+        )
+    return path
+
+
+def test_required_sections_are_found_inside_a_docx(tmp_path):
+    path = _docx(tmp_path / "report.docx", "Key Findings")
+    result = parse_worker_result(_fence(_complete(str(path))))
+    assert acceptance_check(result, _routing(str(path), ["Key Findings"])).passed
+    missing = acceptance_check(result, _routing(str(path), ["Risks"]))
+    assert not missing.passed and "missing required sections" in missing.correction_brief
+
+
+def test_damaged_docx_fails_with_the_reason(tmp_path):
+    path = tmp_path / "report.docx"
+    path.write_bytes(b"not a zip")
+    result = parse_worker_result(_fence(_complete(str(path))))
+    outcome = acceptance_check(result, _routing(str(path), ["Key Findings"]))
+    assert not outcome.passed and "could not read .docx" in outcome.correction_brief

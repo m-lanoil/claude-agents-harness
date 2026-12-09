@@ -22,17 +22,17 @@ flowchart TD
 |---|---|---|---|
 | Developer | `workers/developer/` | Grounded code, sandbox scripts, ML tasks, system checks, technical docs | `docs_fetcher`, `system_monitor` |
 | Architect | `workers/architect/` | Technology selection, architecture proposals, tradeoffs; no code | `docs_fetcher` |
-| Content | `workers/content/` | Research-grounded written deliverables and document review; no code, no technical docs | `docs_fetcher` |
+| Content | `workers/content/` | Research-grounded written deliverables and document review; no code, no technical docs | `docs_fetcher`, `doc_render` |
 | Researcher | `workers/researcher/` | Pre-task planning docs, and research reports from owner-approved sources (report mode); no code, no architecture | `docs_fetcher` |
 | Scout | `workers/scout/` | Source discovery by web search for owner approval; no fetching, no findings | `web_search` |
 
 ## What this demonstrates
 
 - **Orchestrator and worker rule design.** One routing session that writes no application code (`workers/orchestrator/CLAUDE.md`); a shared security baseline and hand-off rule every worker reads (`workers/WORKER_STANDARDS.md`, `workers/*_PROTOCOL.md`); one short rule file per mandate (`workers/{developer,architect,content,researcher,scout}/CLAUDE.md`).
-- **Three MCP servers.** `servers/docs_fetcher/` (11 tools: source registries, fetch, search, crawl, stats, with a fetch cap for sessions launched with `DOCS_FETCHER_MAX_URLS`), `servers/system_monitor/` (5 read-only tools plus 2 SessionStart hook scripts), `servers/web_search/` (1 read-only Brave Search tool, scout only); all pinned with `uv.lock` and `fastmcp>=3.2.0,<4`.
+- **Four MCP servers.** `servers/docs_fetcher/` (11 tools: source registries, fetch, search, crawl, stats, with a fetch cap for sessions launched with `DOCS_FETCHER_MAX_URLS`), `servers/system_monitor/` (5 read-only tools plus 2 SessionStart hook scripts), `servers/web_search/` (1 read-only Brave Search tool, scout only), `servers/doc_render/` (2 tools: render Office files to page images and recalculate spreadsheets, content only; runs outside the worker sandbox and checks each file first, which lowers but does not remove the risk); all pinned with `uv.lock` and `fastmcp>=3.2.0,<4`.
 - **Write denies and sandboxed Bash.** Per-worker settings templates deny writes to protected repo paths and sandbox Bash for the four workers that have it (`workers/*/.claude/settings.local.template.json`, verified live 2026-11-07).
 - **Agent SDK coordinator.** Hop sequencing, a 3-part acceptance check (file exists, required sections, self-critique present), a read-only Validator and human gates (`coordinator/`).
-- **Test suite and CI.** One command runs six offline suites, each in its own `uv` environment (`scripts/run_tests.py`); a workflow runs it on push and pull request (`.github/workflows/tests.yml`); template tests check that config templates parse and agree with the Workers table (`tests/test_templates.py`).
+- **Test suite and CI.** One command runs seven offline suites, each in its own `uv` environment (`scripts/run_tests.py`); a workflow runs it on push and pull request (`.github/workflows/tests.yml`); template tests check that config templates parse and agree with the Workers table (`tests/test_templates.py`).
 - **Grounding, import and docs state checkers.** A grounding quote checker (`scripts/check_grounding.py`) and an import-versus-kb checker (`scripts/check_imports.py`), run by hand at acceptance; a read-only docs state checker (`scripts/check_docs_state.py`) that starts each docs refresh.
 
 ## Evidence
@@ -41,7 +41,7 @@ From "Proven (evidence)" in [`docs/STATUS.md`](docs/STATUS.md), last reviewed 20
 
 | Claim | Evidence | Date |
 |---|---|---|
-| The three MCP servers exist with the tools named in the docs | `servers/*/server.py` (11, 5 and 1 tools) | — |
+| The MCP servers exist with the tools named in the docs | `servers/*/server.py` (11, 5, 1 and 2 tools) | — |
 | Servers are reproducibly pinned | `servers/*/uv.lock`, `servers/*/pyproject.toml` | — |
 | A coordinator exists with an automated acceptance check and a read-only Validator | `coordinator/acceptance.py`, `coordinator/orchestrator.py`, `coordinator/worker_registry.py` | — |
 | Coordinator mode is available per task but lightly proven: 285 offline tests; 4 opt-in live tests passed (2 smoke tests, 2 with the real Developer and Scout options); ten live single-hop runs, nine Developer on internal tasks (one wrongly failed by a path-base defect, since fixed) and one Scout; no multi-hop chain has run live; the blocked-fetch resume has not run live | `workers/orchestrator/MODE_SELECTION_PROTOCOL.md`, `coordinator/tests/`, owner's Track-record entries | Override lifted 2026-11-09; Developer runs 2026-11-12, 2026-11-20 and 2026-11-26; Scout run 2026-11-13; live tests 2026-11-20 and 2026-11-26 |
@@ -67,7 +67,7 @@ What is not shown, including success rates, cost per task and any end-to-end pip
 - `output/`: placeholder folders for gitignored deliverables, plus an archive template.
 - `pipeline/`: five-phase pipeline spec and phase files; built but unused.
 - `scripts/`: maintenance checks, the import and grounding checkers, the test runner and their tests.
-- `servers/`: the three MCP servers, their tests and the tool-building loop.
+- `servers/`: the four MCP servers, their tests and the tool-building loop.
 - `tests/`: config-template tests.
 - `workers/`: shared worker standards, protocols and the five worker folders.
 

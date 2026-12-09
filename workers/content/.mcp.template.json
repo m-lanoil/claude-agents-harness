@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "doc_render": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "--project",
+        "<YOUR_PROJECT_ROOT>/servers/doc_render",
+        "run",
+        "<YOUR_PROJECT_ROOT>/servers/doc_render/server.py"
+      ]
+    }
+  }
+}
