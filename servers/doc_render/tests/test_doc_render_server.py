@@ -333,3 +333,41 @@ def test_run_stops_a_slow_command_and_its_children(tmp_path, monkeypatch):
         server.run([sys.executable, "-c", parent], tmp_path)
     time.sleep(2.5)
     assert not marker.exists()
+
+
+WEB = '<worksheet><c><f>WEBSERVICE("x")</f></c></worksheet>'
+
+
+def package_bytes(tmp_path, parts):
+    return make(tmp_path / "inner.xlsx", parts).read_bytes()
+
+
+@pytest.mark.parametrize(
+    "name, content",
+    [
+        ("xl/worksheets/sheet1.bin", WEB.encode()),
+        ("xl/worksheets/sheet1.png", WEB.encode("utf-16")),
+        ("xl/embeddings/oleObject1.bin", b"\xd0\xcf\x11\xe0rest"),
+        ("xl/media/image1.png", b"PK\x03\x04rest"),
+    ],
+)
+def test_hidden_or_embedded_content_under_a_binary_name_is_refused(topic, name, content):
+    with pytest.raises(ToolError, match="binary name|hidden package"):
+        check(topic, "a.xlsx", {name: content})
+
+
+def test_hidden_or_embedded_formula_in_an_embedded_workbook_is_refused(topic, tmp_path):
+    inner = package_bytes(tmp_path, {"xl/worksheets/sheet1.xml": WEB})
+    with pytest.raises(ToolError, match="formula"):
+        check(topic, "a.pptx", {"ppt/embeddings/chart.xlsx": inner})
+
+
+def test_hidden_or_embedded_nesting_is_refused(topic, tmp_path):
+    inner = package_bytes(tmp_path, {"xl/embeddings/deeper.xlsx": b"x"})
+    with pytest.raises(ToolError, match="nested"):
+        check(topic, "a.docx", {"word/embeddings/chart.xlsx": inner})
+
+
+def test_plain_embedded_chart_workbook_and_binary_parts_are_accepted(topic, tmp_path):
+    inner = package_bytes(tmp_path, {})
+    check(topic, "a.pptx", {"ppt/embeddings/chart.xlsx": inner, "ppt/media/a.png": b"\x89PNG\r\n"})

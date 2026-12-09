@@ -27,6 +27,7 @@ MAX_UNPACKED_BYTES = 300 * 1024 * 1024
 MAX_MEMBERS = 5000
 MAX_PAGES = 30
 MAX_ERRORS_LISTED = 50
+MAX_EMBEDDED = 50
 TIMEOUT_SECONDS = 120
 DPI = "80"
 
@@ -188,9 +189,10 @@ def check_part(name: str, root: ET.Element, suffix: str):
         check_relationships(root)
         return
     field = ""
+    svg = name.lower().endswith(".svg") or local_name(root.tag) == "svg"
     for element in root.iter():
         tag = local_name(element.tag)
-        if name.lower().endswith(".svg"):
+        if svg:
             for key, value in element.attrib.items():
                 if local_name(key) == "href" and not value.startswith(("#", "data:")):
                     refuse("an SVG image links outside the file")
@@ -209,8 +211,28 @@ def check_part(name: str, root: ET.Element, suffix: str):
     check_field(field)
 
 
-def check_package(path: Path, suffix: str):
+def check_binary(name: str, content: bytes):
+    """A part skipped by the XML checks must not turn out to be XML or a container."""
+    # Dropping NULs and byte order marks also catches UTF-16 and UTF-32 text.
+    head = content[:256].replace(b"\x00", b"").lstrip(b"\xef\xbb\xbf\xfe\xff \t\r\n")
+    if head.startswith((b"<", b"\x4c\x6f\xa7\x94")):
+        refuse(f"XML content under a binary name: {name}")
+    if content.startswith((b"PK", b"\xd0\xcf\x11\xe0")):
+        refuse(f"hidden package or embedded object: {name}")
+
+
+def check_embedded(content: bytes):
+    with tempfile.TemporaryDirectory(prefix="doc_render_") as folder:
+        inner = Path(folder) / "embedded.xlsx"
+        inner.write_bytes(content)
+        check_package(inner, ".xlsx", embedded=True)
+
+
+def check_package(path: Path, suffix: str, embedded: bool = False):
     parts = read_parts(path)
+    workbooks = [name for name in parts if name.lower().endswith(".xlsx")]
+    if len(workbooks) > MAX_EMBEDDED or (embedded and workbooks):
+        refuse("too many or nested embedded workbooks")
     main_part = FORMATS[suffix][0]
     if "[Content_Types].xml" not in parts or main_part not in parts:
         refuse(f"the content is not a real {suffix} file")
@@ -224,6 +246,10 @@ def check_package(path: Path, suffix: str):
             check_part(name, parse_xml(content), suffix)
         elif not lower.endswith(OTHER_SUFFIXES):
             refuse(f"unexpected part in the package: {name}")
+        elif lower.endswith(".xlsx"):
+            check_embedded(content)
+        else:
+            check_binary(name, content)
 
 
 # ------------------------------------------------------------------ programs
