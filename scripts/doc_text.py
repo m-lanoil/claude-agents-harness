@@ -52,10 +52,24 @@ def _pptx(archive):
     names += _numbered(archive, r"ppt/notesSlides/notesSlide(\d+)\.xml")
     for name in names:
         for paragraph in _xml(archive, name).iter(f"{A}p"):
-            yield "".join(node.text or "" for node in paragraph.iter(f"{A}t"))
+            parts = []
+            for node in paragraph.iter():
+                if node.tag == f"{A}t":
+                    parts.append(node.text or "")
+                elif node.tag == f"{A}br":
+                    parts.append(" ")
+            yield "".join(parts)
 
 
 def _xlsx(archive):
+    """Sheet names, then cells. A workbook with no cell text still counts as empty."""
+    cells = [value for value in _cells(archive) if value.strip()]
+    if cells and "xl/workbook.xml" in archive.namelist():
+        yield from (sheet.get("name", "") for sheet in _xml(archive, "xl/workbook.xml").iter(f"{S}sheet"))
+    yield from cells
+
+
+def _cells(archive):
     shared = []
     if "xl/sharedStrings.xml" in archive.namelist():
         for item in _xml(archive, "xl/sharedStrings.xml").iter(f"{S}si"):

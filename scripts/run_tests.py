@@ -30,6 +30,7 @@ SUITES = [
     server_suite("docs_fetcher", with_pytest=False),
     server_suite("system_monitor", with_pytest=True),
     server_suite("web_search", with_pytest=True),
+    server_suite("doc_render", with_pytest=True),
 ]
 
 

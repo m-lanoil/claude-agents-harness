@@ -118,3 +118,25 @@ def test_checker_refuses_a_damaged_document(cg, tmp_path, capsys):
     (tmp_path / "kb").mkdir()
     assert cg.main([str(deliverable), "--kb", str(tmp_path / "kb")]) == 2
     assert "could not read" in capsys.readouterr().out
+
+
+def test_pptx_line_break_separates_words(dt, tmp_path):
+    xml = f"<p {A}><a:p><a:r><a:t>Key</a:t></a:r><a:br/><a:r><a:t>Findings</a:t></a:r></a:p></p>"
+    assert dt.read_text(package(tmp_path / "a.pptx", {"ppt/slides/slide1.xml": xml})) == "Key Findings"
+
+
+def workbook_members(cells):
+    return {
+        "xl/workbook.xml": f'<workbook {S}><sheets><sheet name="Assumptions"/></sheets></workbook>',
+        "xl/worksheets/sheet1.xml": f"<worksheet {S}>{cells}</worksheet>",
+    }
+
+
+def test_xlsx_reads_sheet_names(dt, tmp_path):
+    path = package(tmp_path / "a.xlsx", workbook_members("<c><v>42</v></c>"))
+    assert dt.read_text(path) == "Assumptions\n\n42"
+
+
+def test_xlsx_sheet_names_alone_are_still_no_text(dt, tmp_path):
+    with pytest.raises(dt.ExtractionError, match="no text"):
+        dt.read_text(package(tmp_path / "a.xlsx", workbook_members("")))
