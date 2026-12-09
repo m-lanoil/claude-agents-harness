@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 from typing import Optional
 
+from scripts import doc_text
+
 from .schemas import RoutingPrompt, WorkerResult, AcceptanceResult
 
 _REPO_ROOT = Path(__file__).parent.parent
@@ -77,12 +79,17 @@ def acceptance_check(result: WorkerResult, routing: RoutingPrompt) -> Acceptance
     # Step 2: spec match — section-level scan of required headers
     spec_match = True
     unreadable = False
+    unreadable_reason = "file is not readable as UTF-8 text"
     content = ""
     if file_exists and routing.required_sections:
         try:
-            content = target.read_text(encoding="utf-8").lower()
+            content = doc_text.read_text(target).lower()
         except UnicodeDecodeError:
             unreadable = True
+            spec_match = False
+        except doc_text.ExtractionError as exc:
+            unreadable = True
+            unreadable_reason = str(exc)
             spec_match = False
         else:
             spec_match = all(s.lower() in content for s in routing.required_sections)
@@ -106,7 +113,7 @@ def acceptance_check(result: WorkerResult, routing: RoutingPrompt) -> Acceptance
         elif not file_exists:
             issues.append(f"deliverable not found at '{raw_path}'")
         elif unreadable:
-            issues.append("cannot scan sections: file is not readable as UTF-8 text")
+            issues.append(f"cannot scan sections: {unreadable_reason}")
         elif not spec_match:
             missing = [s for s in routing.required_sections if s.lower() not in content]
             issues.append(f"missing required sections: {missing}")
