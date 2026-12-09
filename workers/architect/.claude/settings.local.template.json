@@ -7,6 +7,12 @@
   ],
   "permissions": {
     "allow": [
+      "mcp__docs_fetcher__list_libraries",
+      "mcp__docs_fetcher__list_clis",
+      "mcp__docs_fetcher__list_other_sources",
+      "mcp__docs_fetcher__fetch_url",
+      "mcp__docs_fetcher__fetch_docs",
+      "mcp__docs_fetcher__search_docs",
       "mcp__docs_fetcher__get_fetch_stats"
     ],
     "deny": [

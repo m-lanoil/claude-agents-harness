@@ -2,11 +2,13 @@
   "permissions": {
     "allow": [
       "Read(/<YOUR_PROJECT_ROOT>/**)",
+      "mcp__docs_fetcher__list_libraries",
+      "mcp__docs_fetcher__list_clis",
+      "mcp__docs_fetcher__list_other_sources",
       "mcp__docs_fetcher__fetch_url",
       "mcp__docs_fetcher__search_docs",
       "mcp__docs_fetcher__fetch_docs",
-      "mcp__docs_fetcher__get_fetch_stats",
-      "mcp__docs_fetcher__add_other_source"
+      "mcp__docs_fetcher__get_fetch_stats"
     ],
     "deny": [
       "Edit(/<YOUR_PROJECT_ROOT>/CLAUDE.md)",
