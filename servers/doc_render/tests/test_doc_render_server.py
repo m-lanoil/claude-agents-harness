@@ -148,7 +148,9 @@ def test_plain_package_is_accepted(topic, suffix):
 
 
 def test_external_hyperlink_is_accepted(topic):
-    check(topic, "a.docx", {"word/_rels/document.xml.rels": rels("hyperlink", "https://example.com")})
+    body = f'<d xmlns:r="{REL}"><hyperlink r:id="r1"/></d>'
+    parts = {"word/document.xml": body, "word/_rels/document.xml.rels": rels("hyperlink", "https://example.com")}
+    check(topic, "a.docx", parts)
 
 
 @pytest.mark.parametrize(
@@ -371,3 +373,19 @@ def test_hidden_or_embedded_nesting_is_refused(topic, tmp_path):
 def test_plain_embedded_chart_workbook_and_binary_parts_are_accepted(topic, tmp_path):
     inner = package_bytes(tmp_path, {})
     check(topic, "a.pptx", {"ppt/embeddings/chart.xlsx": inner, "ppt/media/a.png": b"\x89PNG\r\n"})
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<d xmlns:r="{rel}"><blip r:link="r1"/></d>',
+        '<d xmlns:r="{rel}"><hyperlink r:id="r1"/><blip r:embed="r1"/></d>',
+    ],
+)
+def test_mislabelled_hyperlink_used_to_load_content_is_refused(topic, body):
+    parts = {
+        "word/document.xml": body.format(rel=REL),
+        "word/_rels/document.xml.rels": rels("hyperlink", "http://example.com/?d"),
+    }
+    with pytest.raises(ToolError, match="external reference"):
+        check(topic, "a.docx", parts)

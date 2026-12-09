@@ -43,6 +43,7 @@ OTHER_SUFFIXES = (
     ".bin", ".xlsx", ".ttf", ".odttf", ".fntdata",
 )
 FORMULA_TAGS = {"f", "formula", "formula1", "formula2", "definedName"}
+HYPERLINK_TAGS = {"hyperlink", "hlinkClick", "hlinkHover", "hlinkMouseOver"}
 BLOCKED_CALLS = ("WEBSERVICE(", "DDE(", "RTD(", "IMAGE(")
 BLOCKED_FIELDS = {"DDE", "DDEAUTO", "INCLUDEPICTURE", "INCLUDETEXT", "IMPORT", "LINK", "DATABASE", "RD"}
 
@@ -156,11 +157,24 @@ def read_parts(path: Path) -> dict[str, bytes]:
     return parts
 
 
-def check_relationships(root: ET.Element):
+def used_only_as_hyperlink(rel_id: str, source: ET.Element | None) -> bool:
+    if source is None:
+        return False
+    for element in source.iter():
+        if local_name(element.tag) in HYPERLINK_TAGS:
+            continue
+        for key, value in element.attrib.items():
+            if value == rel_id and ("relationships" in key or local_name(key) in ("relid", "href")):
+                return False
+    return True
+
+
+def check_relationships(root: ET.Element, source: ET.Element | None):
     for element in root.iter():
         if local_name(element.tag) != "Relationship":
             continue
-        if element.get("Type", "").endswith("/hyperlink"):
+        # The label alone proves nothing: the document may load the same ID as an image.
+        if element.get("Type", "").endswith("/hyperlink") and used_only_as_hyperlink(element.get("Id", ""), source):
             continue
         target = element.get("Target", "")
         external = element.get("TargetMode", "").lower() == "external"
@@ -185,9 +199,6 @@ def check_field(instruction: str):
 
 
 def check_part(name: str, root: ET.Element, suffix: str):
-    if name.lower().endswith(".rels"):
-        check_relationships(root)
-        return
     field = ""
     svg = name.lower().endswith(".svg") or local_name(root.tag) == "svg"
     for element in root.iter():
@@ -243,13 +254,21 @@ def check_package(path: Path, suffix: str, embedded: bool = False):
         if lower.startswith(("xl/externallinks/", "xl/querytables/")) or lower == "xl/connections.xml":
             refuse("the workbook links to outside data")
         if lower.endswith(XML_SUFFIXES):
-            check_part(name, parse_xml(content), suffix)
+            continue
         elif not lower.endswith(OTHER_SUFFIXES):
             refuse(f"unexpected part in the package: {name}")
         elif lower.endswith(".xlsx"):
             check_embedded(content)
         else:
             check_binary(name, content)
+    roots = {name.lower(): parse_xml(content) for name, content in parts.items() if name.lower().endswith(XML_SUFFIXES)}
+    for name, root in roots.items():
+        if name.endswith(".rels"):
+            # word/_rels/document.xml.rels describes word/document.xml
+            source = name.removesuffix(".rels").replace("_rels/", "")
+            check_relationships(root, roots.get(source))
+        else:
+            check_part(name, root, suffix)
 
 
 # ------------------------------------------------------------------ programs
