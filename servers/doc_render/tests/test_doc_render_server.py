@@ -183,7 +183,7 @@ def test_outward_formula_is_refused(topic, formula):
         check(topic, "a.xlsx", {"xl/worksheets/sheet1.xml": sheet})
 
 
-@pytest.mark.parametrize("formula", ['A1&" | "&B1', 'IF(A1="WEBSERVICE(",1,0)', 'HYPERLINK("https://example.com")'])
+@pytest.mark.parametrize("formula", ['A1&" | "&B1', 'HYPERLINK("https://example.com")'])
 def test_ordinary_formula_is_accepted(topic, formula):
     sheet = f"<worksheet><c><f>{escape(formula, quote=False)}</f></c></worksheet>"
     check(topic, "a.xlsx", {"xl/worksheets/sheet1.xml": sheet})
@@ -407,7 +407,32 @@ def test_field_name_without_a_space_after_it_is_refused(topic, instruction):
         check(topic, "a.docx", {"word/document.xml": f"<r><instrText>{instruction}</instrText></r>"})
 
 
-@pytest.mark.parametrize("formula", ['"Profile: "&A2', "'HTTP stats'!A1", "'FTP'!B2+1", "'IMAGE(1)'!A1"])
+@pytest.mark.parametrize("formula", ['"Profile: "&A2', "'HTTP stats'!A1", "'FTP'!B2+1"])
 def test_harmless_label_or_sheet_name_is_accepted(topic, formula):
     sheet = f"<worksheet><c><f>{escape(formula, quote=False)}</f></c></worksheet>"
     check(topic, "a.xlsx", {"xl/worksheets/sheet1.xml": sheet})
+
+
+def test_followup_parts_differing_only_in_case_are_refused(topic):
+    with pytest.raises(ToolError, match="duplicate part"):
+        check(topic, "a.xlsx", {"xl/worksheets/Sheet1.xml": WEB, "xl/worksheets/sheet1.xml": "<worksheet/>"})
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16-le"])
+def test_followup_padded_xml_under_a_binary_name_is_refused(topic, encoding):
+    with pytest.raises(ToolError, match="binary name"):
+        check(topic, "a.xlsx", {"xl/worksheets/sheet1.bin": (" " * 5000 + WEB).encode(encoding)})
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        'SUM(T[a\'#])+WEBSERVICE("x")',
+        'SUM(T[a\'#])+WEBSERVICE("x")+SUM(T[b\'#])',
+        "SUM(T[a'#])&cmd|'x'!A1",
+    ],
+)
+def test_followup_escape_in_a_column_name_cannot_hide_a_call(topic, formula):
+    sheet = f"<worksheet><c><f>{escape(formula, quote=False)}</f></c></worksheet>"
+    with pytest.raises(ToolError, match="formula"):
+        check(topic, "a.xlsx", {"xl/worksheets/sheet1.xml": sheet})

@@ -136,6 +136,7 @@ def parse_xml(data: bytes) -> ET.Element:
 def read_parts(path: Path) -> dict[str, bytes]:
     """Unpack the package in memory, counting the bytes really read."""
     parts: dict[str, bytes] = {}
+    seen: set[str] = set()
     total = 0
     try:
         with zipfile.ZipFile(path) as package:
@@ -145,8 +146,10 @@ def read_parts(path: Path) -> dict[str, bytes]:
             for info in members:
                 if info.is_dir():
                     continue
-                if info.filename in parts:
+                # Office part names ignore case, and the checks look parts up that way.
+                if info.filename.lower() in seen:
                     refuse(f"duplicate part name: {info.filename}")
+                seen.add(info.filename.lower())
                 with package.open(info) as member:
                     content = member.read(MAX_UNPACKED_BYTES - total + 1)
                 total += len(content)
@@ -185,24 +188,29 @@ def check_relationships(root: ET.Element, source: ET.Element | None):
 
 def unquoted(formula: str) -> str:
     """The formula without its "strings" and 'quoted names'."""
-    code, quote = [], ""
+    code, quote, depth, escaped = [], "", 0, False
     for char in formula:
-        if quote:
+        if escaped:
+            escaped = False
+        elif quote:
             quote = "" if char == quote else quote
+        elif depth and char == "'":
+            escaped = True  # inside [column names] a lone ' escapes the next character
         elif char in "\"'":
             quote = char
         else:
+            depth += (char == "[") - (char == "]")
             code.append(char)
     return "".join(code)
 
 
 def check_formula(text: str):
     compact = "".join(text.split()).upper()
-    # Calls and DDE pipes count only outside quotes; addresses count anywhere.
-    code = unquoted(compact)
-    if any(call in code for call in BLOCKED_CALLS):
+    # Calls and addresses count anywhere, so no quoting trick can hide them.
+    # A pipe is common in labels, so it counts only outside quotes.
+    if any(call in compact for call in BLOCKED_CALLS):
         refuse(f"formula that can reach outside the file: {text[:100]}")
-    if any(address in compact for address in BLOCKED_ADDRESSES) or "|" in code:
+    if any(address in compact for address in BLOCKED_ADDRESSES) or "|" in unquoted(compact):
         refuse(f"formula with an external reference: {text[:100]}")
 
 
@@ -242,8 +250,8 @@ def check_part(name: str, root: ET.Element, suffix: str):
 
 def check_binary(name: str, content: bytes):
     """A part skipped by the XML checks must not turn out to be XML or a container."""
-    # Dropping NULs and byte order marks also catches UTF-16 and UTF-32 text.
-    head = content[:256].replace(b"\x00", b"").lstrip(b"\xef\xbb\xbf\xfe\xff \t\r\n")
+    # Skipping NULs and byte order marks also catches UTF-16 and UTF-32 text.
+    head = content.lstrip(b"\x00\xef\xbb\xbf\xfe\xff \t\r\n")
     if head.startswith((b"<", b"\x4c\x6f\xa7\x94")):
         refuse(f"XML content under a binary name: {name}")
     if content.startswith((b"PK", b"\xd0\xcf\x11\xe0")):
