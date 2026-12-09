@@ -405,3 +405,9 @@ def test_quote_in_a_sheet_name_cannot_hide_a_call(topic, formula):
 def test_field_name_without_a_space_after_it_is_refused(topic, instruction):
     with pytest.raises(ToolError, match="document field"):
         check(topic, "a.docx", {"word/document.xml": f"<r><instrText>{instruction}</instrText></r>"})
+
+
+@pytest.mark.parametrize("formula", ['"Profile: "&A2', "'HTTP stats'!A1", "'FTP'!B2+1", "'IMAGE(1)'!A1"])
+def test_harmless_label_or_sheet_name_is_accepted(topic, formula):
+    sheet = f"<worksheet><c><f>{escape(formula, quote=False)}</f></c></worksheet>"
+    check(topic, "a.xlsx", {"xl/worksheets/sheet1.xml": sheet})

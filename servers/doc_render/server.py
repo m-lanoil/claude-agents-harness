@@ -45,6 +45,7 @@ OTHER_SUFFIXES = (
 FORMULA_TAGS = {"f", "formula", "formula1", "formula2", "definedName"}
 HYPERLINK_TAGS = {"hyperlink", "hlinkClick", "hlinkHover", "hlinkMouseOver"}
 BLOCKED_CALLS = ("WEBSERVICE(", "DDE(", "RTD(", "IMAGE(")
+BLOCKED_ADDRESSES = ("FILE:/", "'HTTP://", "'HTTPS://", "'FTP://")
 BLOCKED_FIELDS = {"DDE", "DDEAUTO", "INCLUDEPICTURE", "INCLUDETEXT", "IMPORT", "LINK", "DATABASE", "RD"}
 
 # Throwaway-profile settings: no macros, no link updates, always recalculate on load.
@@ -201,7 +202,7 @@ def check_formula(text: str):
     code = unquoted(compact)
     if any(call in code for call in BLOCKED_CALLS):
         refuse(f"formula that can reach outside the file: {text[:100]}")
-    if "FILE:" in compact or "'HTTP" in compact or "'FTP" in compact or "|" in code:
+    if any(address in compact for address in BLOCKED_ADDRESSES) or "|" in code:
         refuse(f"formula with an external reference: {text[:100]}")
 
 
