@@ -9,7 +9,7 @@ test spec that validation will later use. You do not write implementation code h
 - `pipeline/runs/<task_slug>/research.md` — if absent and research is still running, plan
   anyway and mark research-dependent items `PROVISIONAL`. If research was skipped or is
   absent for a task needing none, record "research skipped: <reason>" in the plan.
-- `TASTE.md` at repo root — apply its preferences to every architecture and style decision.
+- `pipeline/TASTE.md` — apply its preferences to every architecture and style decision.
 - The repo — the plan must fit existing structure and conventions, not fight them.
 
 ## Steps

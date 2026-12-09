@@ -1,3 +1,6 @@
+---
+triggered_when: "before drafting any task brief"
+---
 # Routing Prompt Protocol
 
 A routing prompt carries **only what the worker cannot already know**. The worker's `CLAUDE.md`, `WORKER_STANDARDS.md` and the coordinator's auto-injected block (identity, checklist invocation, self-critique instruction, JSON return block) are the source of truth for standing behaviour. A brief never restates them.

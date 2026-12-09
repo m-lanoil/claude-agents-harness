@@ -1,0 +1,11 @@
+{
+  "enabledMcpjsonServers": [
+    "system_monitor",
+    "docs_fetcher"
+  ],
+  "permissions": {
+    "additionalDirectories": [
+      "<YOUR_PROJECT_ROOT>"
+    ]
+  }
+}

@@ -9,7 +9,7 @@ import pytest
 SCRIPT = Path(__file__).resolve().parent.parent / "check_docs_state.py"
 REFRESH = (
     "To refresh the docs, ask Claude to refresh the README, operator guide or STATUS; "
-    "it follows workers/DOCS_REFRESH_PROTOCOL.md."
+    "it follows docs/protocols/DOCS_REFRESH_PROTOCOL.md."
 )
 
 
@@ -235,10 +235,10 @@ def test_default_targets_are_read_from_repo_root(repo):
     repo.commit("a.md")
     repo.put("README.md", "readme\n")
     repo.put("docs/OPERATOR_GUIDE.md", "guide deadbee1\n")
-    repo.put("STATUS.md", "status\n")
+    repo.put("docs/STATUS.md", "status\n")
     code, out, _ = repo.run()
     assert code == 1
-    assert "Targets: README.md, docs/OPERATOR_GUIDE.md, STATUS.md" in out
+    assert "Targets: README.md, docs/OPERATOR_GUIDE.md, docs/STATUS.md" in out
     assert "docs/OPERATOR_GUIDE.md:1  deadbee1  unknown" in out
 
 

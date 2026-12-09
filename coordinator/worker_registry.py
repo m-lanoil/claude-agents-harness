@@ -112,7 +112,7 @@ def build_options(worker_name: str, resume: Optional[str] = None) -> ClaudeAgent
 
     cwd is set to the worker's directory so the SDK subprocess loads the worker's
     CLAUDE.md automatically (setting_sources=None default preserves this behavior).
-    The root CLAUDE.md (Meta-Orchestrator rules, an ancestor of the worker dir) and
+    The root CLAUDE.md (repo-wide rules, an ancestor of the worker dir) and
     the owner's auto-memory are excluded via inline settings so a worker sees only
     its own rules.
     Context-use signals: a fresh PreCompactCounter is registered as the PreCompact

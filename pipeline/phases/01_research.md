@@ -7,7 +7,7 @@ artifact. You do not plan, code, or make architecture decisions here.
 ## Inputs
 - Task statement: from the invocation or `pipeline/runs/<task_slug>/task.md`. If `task.md`
   does not exist yet, create it with the task statement verbatim before doing anything else.
-- `TASTE.md` at repo root — standing user preferences.
+- `pipeline/TASTE.md` — standing user preferences.
 - The repo itself — codebase archaeology counts as research.
 
 ## Skip check (do this first)

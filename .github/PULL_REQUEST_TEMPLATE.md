@@ -25,5 +25,5 @@
 - [ ] `scripts/run_tests.py` passes locally, or the failures are listed above
 - [ ] Each fix is its own commit with a test that fails without it
 - [ ] No client details, credentials or local paths in the description, commits or files
-- [ ] `README.md`, `STATUS.md` and the Track-record log are changed only with the owner's explicit approval
+- [ ] `README.md`, `docs/STATUS.md` and the Track-record log are changed only with the owner's explicit approval
 - [ ] Local-only state (registries, logs, outputs) is not in the diff

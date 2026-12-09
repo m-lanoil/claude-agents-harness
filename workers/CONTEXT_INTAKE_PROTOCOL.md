@@ -1,7 +1,8 @@
+---
+used_by: [all workers]
+triggered_when: "the user provides additional context, clarification, or new constraints after a task has started"
+---
 # Context Intake Protocol
-
-Used by: all workers
-Triggered when: the user provides additional context, clarification, or new constraints after a task has started.
 
 ## Required Steps
 

@@ -1,7 +1,8 @@
+---
+used_by: [root]
+triggered_when: "at brief time, for tasks sampled for an eval"
+---
 # Baseline Eval Protocol
-
-Used by: Meta-Orchestrator
-Triggered at brief time for sampled tasks.
 
 ## Purpose
 Compare the harness against a plain Claude session on the same task, so "is the harness worth it" has data. A single eval proves nothing; do not state a result for a worker from fewer than 5 of its own evals. Report results per main worker (the first worker in the chain; orchestrator-only work is its own group), never pooled; the 5-eval count for a revisit needs evals from at least 2 different main workers; that revisit assesses coverage and bias, not whether the harness wins.

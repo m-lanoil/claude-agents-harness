@@ -11,7 +11,7 @@ Run these steps in order when creating or extending a server.
 
 ## Server Code Grounding Protocol
 
-Applies when writing or extending `server.py`. Meta-Orchestrator cannot call `docs_fetcher` — route all fetches to Developer worker.
+Applies when writing or extending `server.py`. Orchestrator cannot call `docs_fetcher` — route all fetches to Developer worker.
 
 **Grounding store**: `./servers/kb/` — one file per library (`kb_[library].md`). Frontmatter: `library`, `source`, `fetched: YYYY-MM-DD`.
 

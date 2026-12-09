@@ -1,7 +1,8 @@
+---
+used_by: [orchestrator, developer, content]
+triggered_when: "a task produces or edits documentation"
+---
 # Documentation Protocol
-
-Used by: Developer Worker (technical docs), Content Worker (written deliverables)
-Triggered when: a task produces or edits documentation.
 
 ## Step 1 — Classify the documentation type
 

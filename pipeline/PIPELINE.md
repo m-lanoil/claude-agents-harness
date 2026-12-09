@@ -50,7 +50,7 @@ All artifacts for one task live in `pipeline/runs/<task_slug>/` (gitignored, loc
 - **Human gate**: phase 5 must refuse to run until `validation_report.md` has
   `Human Verdict: APPROVED`. You run the commands in its Human Checkpoint section, then
   record your verdict and any refinement requests in that file.
-- **Taste**: all phases read `TASTE.md` at the repo root and treat it as standing user
+- **Taste**: all phases read `pipeline/TASTE.md` and treat it as standing user
   preference. Edit it any time; it outranks phase defaults, never security rules.
 - **Mid-task entry (backfill rule)**: joining the pipeline partway through — e.g. code
   already half-written with no plan — does not start at your current step. First run
@@ -63,7 +63,7 @@ All artifacts for one task live in `pipeline/runs/<task_slug>/` (gitignored, loc
 
 ## Running inside this repo's agent harness (optional)
 
-When executing in Claude Code within this repo, the Meta-Orchestrator may route a phase
+When executing in Claude Code within this repo, the Orchestrator may route a phase
 through the coordinator instead of running it inline. Mapping:
 
 | Phase | Worker chain |
@@ -81,12 +81,12 @@ protocols; the phase files alone are sufficient.
 
 ## Bootstrapping into another repo
 
-1. Copy `pipeline/` and `TASTE.md` into the target repo root.
+1. Copy `pipeline/` into the target repo root.
 2. Add `pipeline/runs/` to its `.gitignore`.
-3. Edit `TASTE.md` for that project's stack and preferences.
+3. Edit `pipeline/TASTE.md` for that project's stack and preferences.
 4. Use the Quick start prompts above in any CLI session at that repo's root.
 
-The phase files reference nothing outside `pipeline/`, `TASTE.md`, and the run directory,
+The phase files reference nothing outside `pipeline/` and the run directory,
 so they work in any repo unchanged.
 
 ## Verifying a run

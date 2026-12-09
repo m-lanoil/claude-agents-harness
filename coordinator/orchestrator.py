@@ -249,7 +249,7 @@ def build_routing_prompt(
     hop_ctx_block = f"\n\nPrior hop context:\n{hop_context}" if hop_context else ""
     return (
         f"You are the {worker_name.capitalize()} Worker. "
-        f"You are receiving a task from the Meta-Orchestrator.\n"
+        f"You are receiving a task from the Orchestrator.\n"
         f"{hop_line}\n"
         f"\nTask:\n{task_description}"
         f"{hop_ctx_block}"
@@ -1012,7 +1012,7 @@ async def _run_hop_handling_blocks(
             _present_blocked_sources(result)
             print(
                 f"\nBlocked again after {_MAX_BLOCK_RESUMES} resume cycles. Aborting this hop.\n"
-                "Manual fallback: continue in manual mode (workers/MODE_SELECTION_PROTOCOL.md) "
+                "Manual fallback: continue in manual mode (workers/orchestrator/MODE_SELECTION_PROTOCOL.md) "
                 "from the hop files in output/intermediate_outputs/."
             )
             _append_worker_updates_log(
@@ -1022,7 +1022,7 @@ async def _run_hop_handling_blocks(
         if not result.session_id:
             print(
                 "\nWorker is blocked but returned no session ID, so it cannot be resumed.\n"
-                "Manual fallback: continue in manual mode (workers/MODE_SELECTION_PROTOCOL.md) "
+                "Manual fallback: continue in manual mode (workers/orchestrator/MODE_SELECTION_PROTOCOL.md) "
                 "from the hop files in output/intermediate_outputs/."
             )
             _append_worker_updates_log(routing.worker, "blocked: no session id to resume, aborted")
@@ -1271,7 +1271,7 @@ async def _handle_validator_result(
         # Worker came back blocked on a failed fetch during the semantic correction.
         print(
             "\n[Validator] Correction retry ended blocked on a failed fetch. Escalating to user.\n"
-            "Manual fallback: continue in manual mode (workers/MODE_SELECTION_PROTOCOL.md) "
+            "Manual fallback: continue in manual mode (workers/orchestrator/MODE_SELECTION_PROTOCOL.md) "
             "from the hop files in output/intermediate_outputs/."
         )
         _append_worker_updates_log(
@@ -1554,7 +1554,7 @@ async def run(
     print(f"{'#' * 60}")
     print(f"\n{task}\n")
 
-    # Step 1: Classification (human-guided; rules are in root CLAUDE.md)
+    # Step 1: Classification (human-guided; rules are in workers/orchestrator/CLAUDE.md)
     print("Step 1: Classification")
     print(f"Workers available: {', '.join(WORKER_DIRS)}")
     if workers is not None:

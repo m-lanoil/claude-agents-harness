@@ -8,7 +8,7 @@ Behaviour and design decisions are documented below.
 From the repo root:
 
 ```bash
-# Pre-specify all routing values (Meta-Orchestrator form — skips three interactive prompts):
+# Pre-specify all routing values (Orchestrator form — skips three interactive prompts):
 uv run --with claude-agent-sdk python -m coordinator "Your task description here" \
   --workers developer \
   --output ../../output/final_outputs/<topic>/report.md \
@@ -34,7 +34,7 @@ prompt for that value — backward-compatible with the original interactive work
 
 ## Pre-registering approved URLs (`--approved-urls`)
 
-The `--approved-urls` flag lets the Meta-Orchestrator inject URLs into the Source Registry
+The `--approved-urls` flag lets the Orchestrator inject URLs into the Source Registry
 **before** any worker is invoked, so workers can fetch them without needing mid-task approval.
 
 **Format** — a JSON string with up to three optional keys:
@@ -242,7 +242,7 @@ A worker that cannot fetch a required source ends its run with `"status": "block
 
 Workers' `CLAUDE.md` files are loaded automatically. The SDK subprocess runs with `cwd` set to the worker's directory (`workers/developer/`, etc.), and `setting_sources` is left at its default (`None`), which loads all settings sources including `CLAUDE.md`. This is confirmed by `kb/kb_claude_agent_sdk.md`.
 
-The root `CLAUDE.md` (the Meta-Orchestrator rules) is an ancestor of every worker directory, so `build_options` passes inline `settings` with `claudeMdExcludes` for it and `autoMemoryEnabled: false`; a worker sees only its own rules. Covered by offline contract tests; not checked in a live session. The Validator runs from the repo root with `setting_sources=[]`.
+The root `CLAUDE.md` (repo-wide orientation and orchestration-session rules) is an ancestor of every worker directory, so `build_options` passes inline `settings` with `claudeMdExcludes` for it and `autoMemoryEnabled: false`; a worker sees only its own rules. Covered by offline contract tests; not checked in a live session. The Validator runs from the repo root with `setting_sources=[]`.
 
 ## Prerequisites
 
