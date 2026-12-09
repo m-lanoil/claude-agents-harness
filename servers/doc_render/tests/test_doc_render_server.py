@@ -399,3 +399,9 @@ def test_quote_in_a_sheet_name_cannot_hide_a_call(topic, formula):
     sheet = f"<worksheet><c><f>{escape(formula, quote=False)}</f></c></worksheet>"
     with pytest.raises(ToolError, match="formula"):
         check(topic, "a.xlsx", {"xl/worksheets/sheet1.xml": sheet})
+
+
+@pytest.mark.parametrize("instruction", ['INCLUDEPICTURE"http://example.invalid/a.png"', "DDEAUTO\\x"])
+def test_field_name_without_a_space_after_it_is_refused(topic, instruction):
+    with pytest.raises(ToolError, match="document field"):
+        check(topic, "a.docx", {"word/document.xml": f"<r><instrText>{instruction}</instrText></r>"})

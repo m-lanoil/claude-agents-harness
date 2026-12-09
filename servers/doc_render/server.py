@@ -206,9 +206,13 @@ def check_formula(text: str):
 
 
 def check_field(instruction: str):
-    words = instruction.split()
-    if words and words[0].upper() in BLOCKED_FIELDS:
-        refuse(f"document field that can reach outside the file: {words[0]}")
+    name = ""
+    for char in instruction.lstrip():
+        if not char.isalpha():
+            break
+        name += char
+    if name.upper() in BLOCKED_FIELDS:
+        refuse(f"document field that can reach outside the file: {name}")
 
 
 def check_part(name: str, root: ET.Element, suffix: str):
