@@ -1,0 +1,1 @@
+{"schema_version": "0.1", "event_id": "00000000-0000-5000-8000-000000000005", "event": "gate", "task_id": "example-task", "hop": 1, "ts": "2026-12-01T10:00:00Z", "harness_commit": "0123456789abcdef0123456789abcdef01234567", "harness_dirty": false, "mode": "coordinator", "source": "owner", "fidelity": "recorded", "data": {"gate": "hop close", "decision": "deferred", "note": null}}

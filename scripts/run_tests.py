@@ -25,7 +25,7 @@ SUITES = [
         ROOT,
         ["uv", "run", "--with", "claude-agent-sdk", "--with", "pytest", "pytest", "coordinator/tests"],
     ),
-    ("scripts", ROOT, ["uv", "run", "--with", "pytest", "pytest", "scripts/tests"]),
+    ("scripts", ROOT, ["uv", "run", "--with", "pytest", "--with", "jsonschema", "pytest", "scripts/tests"]),
     ("templates", ROOT, ["uv", "run", "--with", "pytest", "pytest", "tests"]),
     server_suite("docs_fetcher", with_pytest=False),
     server_suite("system_monitor", with_pytest=True),

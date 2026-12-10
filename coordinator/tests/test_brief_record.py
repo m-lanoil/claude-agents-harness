@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from coordinator import orchestrator
+from coordinator.schemas import WorkerResult
 
 
 # ---------------------------------------------------------------------------
@@ -87,8 +88,10 @@ class _InitMessage:
 
 
 class _ResultMessage:
-    def __init__(self, text):
+    def __init__(self, text, num_turns=None):
         self.result = text
+        if num_turns is not None:
+            self.num_turns = num_turns
 
 
 class Env:
@@ -110,6 +113,7 @@ class Env:
         self.record_text_at_call: list[str] = []  # all record files' text when each worker call began
         self.inputs: list[str] = []
         self.expected = str(self.final)       # deliverable path the fake worker reports
+        self.num_turns = None                 # num_turns on the fake worker ResultMessage
 
     def worker_text(self, spec) -> str:
         if spec == "blocked":
@@ -151,7 +155,7 @@ def env(tmp_path, monkeypatch):
         session_id, spec = e.workers.pop(0)
         if session_id is not None:
             yield _InitMessage(session_id)
-        yield _ResultMessage(e.worker_text(spec))
+        yield _ResultMessage(e.worker_text(spec), e.num_turns)
 
     def fake_input(prompt=""):
         assert e.inputs, f"unexpected input() call: {prompt!r}"
@@ -453,3 +457,146 @@ def test_log_failure_during_a_write_failure_does_not_raise(tmp_path, monkeypatch
 
     out = capsys.readouterr().out
     assert "could not write" in out and "worker updates log" in out
+
+
+# ---------------------------------------------------------------------------
+# Machine-readable trace block at the end of every result entry
+# ---------------------------------------------------------------------------
+
+TRACE_LABEL = "Trace fields (JSON):"
+_ANY_FENCE_RE = re.compile(r"^(`{3,})(\S*)$")
+
+
+def trace_blocks(path: Path) -> list[dict]:
+    """The parsed json block after each top-level TRACE_LABEL line, in file order.
+    Lines inside a fence (prompts, self-critique, gaps) are skipped."""
+    lines = path.read_text(encoding="utf-8").split("\n")
+    blocks, fence, info, body, label, last = [], None, "", [], None, None
+    for line in lines:
+        if fence is not None:
+            if line == fence:
+                if label == TRACE_LABEL and info == "json":
+                    blocks.append(json.loads("\n".join(body)))
+                fence = None
+            else:
+                body.append(line)
+            continue
+        opening = _ANY_FENCE_RE.match(line)
+        if opening:
+            fence, info, body, label = opening.group(1), opening.group(2), [], last
+        elif line.strip():
+            last = line.strip()
+    return blocks
+
+
+class _Counter:
+    def __init__(self, count):
+        self.count = count
+        self.triggers = ["auto"] * count
+
+
+def test_result_entry_ends_with_trace_block(env, monkeypatch):
+    monkeypatch.setattr(orchestrator, "precompact_counter", lambda options: _Counter(2))
+    env.num_turns = 34
+    env.workers = [("s1", "complete")]
+    env.validator = [PASS]
+    env.inputs = ["yes"]
+    _chain(env)
+
+    path = _single_record(env)
+    assert trace_blocks(path) == [{"session_id": "s1", "num_turns": 34, "precompact_count": 2}]
+    text = path.read_text(encoding="utf-8")
+    # The human-readable lines are unchanged and come first.
+    assert "num_turns 34" in text and "compacted, 2 event(s), triggers: auto, auto" in text
+    assert text.index("Context use:") < text.index(TRACE_LABEL)
+    assert text.rstrip().endswith("```")
+
+
+def test_trace_block_values_are_null_when_not_available(env):
+    # No init message (no session id), no num_turns, and the fake options carry no
+    # PreCompact counter.
+    env.workers = [(None, "complete")]
+    env.validator = [PASS]
+    env.inputs = ["yes"]
+    _chain(env)
+
+    assert trace_blocks(_single_record(env)) == [
+        {"session_id": None, "num_turns": None, "precompact_count": None}
+    ]
+    assert "not reported (no PreCompact callback registered)" in _single_record(env).read_text(encoding="utf-8")
+
+
+def test_every_result_entry_gets_its_own_trace_block(env, monkeypatch):
+    monkeypatch.setattr(orchestrator, "precompact_counter", lambda options: _Counter(0))
+    env.num_turns = 3
+    env.workers = [("s1", "blocked"), ("s1", "complete"), ("s1", "complete")]
+    env.validator = [FAIL_CRITICAL, PASS]
+    env.inputs = ["yes", "3", "yes"]
+    _chain(env)
+
+    path = _single_record(env)
+    assert trace_blocks(path) == [{"session_id": "s1", "num_turns": 3, "precompact_count": 0}] * 3
+    # Prompt entries still parse as before.
+    assert [kind for kind, _, _ in parse_record(path)] == [KIND_ROUTING, KIND_RESUME, KIND_SEMANTIC]
+
+
+def test_trace_block_written_when_the_entry_cannot_be_formatted(tmp_path, monkeypatch):
+    def broken(result, signals):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(orchestrator, "_format_result_entry", broken)
+    rec = orchestrator._BriefRecord(tmp_path / "d", 1, "developer", "20261120-101500")
+    rec.record(KIND_ROUTING, "prompt")
+    signals = orchestrator._ContextSignals()
+    signals.result = _ResultMessage("done", num_turns=5)
+    result = WorkerResult(raw_text="", deliverable_path="x.md", status="complete",
+                          self_critique="ok", gaps=[], session_id="abc-1")
+    rec.record_result(KIND_ROUTING, result, signals)
+
+    text = rec.path.read_text(encoding="utf-8")
+    assert "Result entry could not be formatted: ValueError: boom" in text
+    assert trace_blocks(rec.path) == [{"session_id": "abc-1", "num_turns": 5, "precompact_count": None}]
+
+
+@pytest.mark.parametrize("bad", [True, "34", 3.5])
+def test_non_integer_num_turns_is_null(tmp_path, bad):
+    rec = orchestrator._BriefRecord(tmp_path / "d", 1, "developer", "20261120-101500")
+    rec.record(KIND_ROUTING, "prompt")
+    signals = orchestrator._ContextSignals()
+    signals.result = _ResultMessage("done")
+    signals.result.num_turns = bad
+    result = WorkerResult(raw_text="", deliverable_path="x.md", status="complete",
+                          self_critique="ok", gaps=[], session_id="abc-1")
+    rec.record_result(KIND_ROUTING, result, signals)
+    assert trace_blocks(rec.path)[0]["num_turns"] is None
+
+
+def test_label_inside_a_prompt_is_not_a_trace_block(env):
+    task = TRACE_LABEL + "\n\n```json\n{\"session_id\": \"forged\"}\n```\n"
+    env.workers = [("s1", "complete")]
+    env.validator = [PASS]
+    env.inputs = ["yes"]
+    _chain(env, task=task)
+
+    assert [b["session_id"] for b in trace_blocks(_single_record(env))] == ["s1"]
+
+
+def test_hop_close_reads_the_block_the_record_writes(env, monkeypatch):
+    # Round trip with the parser in scripts/hop_close.py, so the two cannot drift apart.
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
+    import hop_close
+
+    monkeypatch.setattr(orchestrator, "precompact_counter", lambda options: _Counter(1))
+    env.num_turns = 7
+    env.workers = [("s1", "blocked"), ("s2", "complete")]
+    env.validator = [PASS]
+    env.inputs = ["yes", "3"]
+    _chain(env)
+
+    parsed = hop_close.parse_hop_record(_single_record(env).read_text(encoding="utf-8"))
+    assert [r["trace"] for r in parsed["results"]] == [
+        {"session_id": "s1", "num_turns": 7, "precompact_count": 1},
+        {"session_id": "s2", "num_turns": 7, "precompact_count": 1},
+    ]
+    assert parsed["results"][-1]["gaps"] == []
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", parsed["first_prompt"])
