@@ -1,7 +1,7 @@
 # Repo Rules
 
 ## Orientation
-This repo is a Claude Code harness: an Orchestrator routes tasks to five workers backed by four MCP servers. To route tasks, start a session in `workers/orchestrator/`; its rules are in `workers/orchestrator/CLAUDE.md`.
+This repo is a Claude Code harness: an Orchestrator routes tasks to five workers backed by four MCP servers. Only a session started in `workers/orchestrator/` acts as the Orchestrator; its rules are in `workers/orchestrator/CLAUDE.md`. Any other session does not brief, route, accept hops or work a task log's steps: asked to, it names its working directory and gives the owner a resume line for an Orchestrator session.
 - `README.md` (visitor overview) and `docs/OPERATOR_GUIDE.md` (setup, fit, design rationale): read only when editing them or answering a setup or fit question. To refresh README, the guide or STATUS, follow `docs/protocols/DOCS_REFRESH_PROTOCOL.md`.
 - `docs/STATUS.md` (component maturity, evidence, known limits): read before stating any capability, outcome or success rate, and before proposing or editing a Track-record entry. State nothing beyond what it evidences.
 - At brief time, ask the owner for the baseline (what they would have done otherwise: by hand, plain Claude, or not at all) and, unless the baseline is "not at all", their time estimate for it in minutes; keep both for the log entry. For tasks the owner samples for an eval (due check per main worker), follow `docs/protocols/BASELINE_EVAL_PROTOCOL.md`.
