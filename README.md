@@ -50,7 +50,7 @@ From "Proven (evidence)" in [`docs/STATUS.md`](docs/STATUS.md), last reviewed 20
 | A checker can verify a pipeline run's artifacts, ordering and the human gate | `scripts/check_pipeline_run.py` | — |
 | Five workers are defined | `workers/{developer,architect,content,researcher,scout}/CLAUDE.md` | — |
 | Runtime state is excluded from version control; templates are tracked | `.gitignore`, `*_TEMPLATE.*`, `*.template.json` | — |
-| Build-out history: 185 commits | `git rev-list --count c5ef8e7` (e4f93d5 to c5ef8e7; a snapshot) | 2026-03-30 to 2026-12-08 |
+| Build-out history: 170 commits | `git rev-list --count b917e4e` (36187dc to b917e4e; a snapshot) | 2026-03-30 to 2026-12-08 |
 | `doc_render` rendered and recalculated Office files from a sandboxed Content session (one test, before the code-review fixes) | `docs/STATUS.md` | 2026-12-08 |
 | `docs_fetcher` has offline tests | 174 passed, `servers/docs_fetcher/tests/` | — |
 | All seven maintenance scripts have offline tests; servers, hooks, config templates and coordinator are covered by 1133 passing tests | `scripts/tests/`, `servers/*/tests/`, `tests/`, `coordinator/tests/`, `scripts/run_tests.py` | Run 2026-12-08 |
@@ -80,7 +80,7 @@ Setup, operating modes, current state, the build-out timeline and design rationa
 
 ## Credits
 
-5-phase pipeline contributed by Bao Nguyen (@BaoTNguyen) (f203d78, e1d54b4, cb9688b).
+5-phase pipeline contributed by Bao Nguyen (@BaoTNguyen) (01aa773, 0060e23, 2a4f77f).
 
 ## Author
 
