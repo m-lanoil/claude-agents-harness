@@ -69,6 +69,11 @@ For end-to-end feature work (research → plan → code → validate → publish
 ## Multi-Hop Task Protocol
 The coordinator handles multi-hop chains automatically when you specify a comma-separated worker chain (e.g. `architect,developer`). The Orchestrator's role: identify the worker sequence and describe in the task brief what each hop must produce for the next. For each hop after the first, explicitly instruct it to read the prior hop's output — the path is available in hop context but workers will not read it unless told to. The coordinator sequences invocations, passes hop context forward, and runs per-hop acceptance checks.
 
+## Trace Capture
+For every routed task, record trace events in `output/intermediate_outputs/<topic>/` per `contracts/trace.v0.1.schema.json`. Task ID `<YYYY-MM-DD>-<short-slug>` (task start date); hop = the hop's order in the task. Run both scripts as `uv run --with jsonschema python3 scripts/<name>.py`.
+- `trace_event.py`: `task_opened` at the first brief, from the owner's end goal, consumer and baseline answers; `gate` at each owner answer to an orchestrator question (approval, revision, rejection, choice or confirmation), typed or through the question dialog; `correction` when a deliverable is corrected; `rule_change` when a rule file changes; `outcome --track-record logs/TRACK_RECORD.md --line <N>` right after adding an approved row.
+- `hop_close.py` at each hop close, after acceptance. Manual hops: run `--list-candidates` for the hop's window, confirm the sessions with the owner, then pass them with `--session-id`.
+
 ## Worker-Building Loop
 See `workers/orchestrator/WORKER_BUILDING_LOOP.md`. Read and run through it in order when creating or extending a worker.
 

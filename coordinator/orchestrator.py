@@ -667,6 +667,36 @@ def _format_result_entry(result: WorkerResult, signals: Optional[_ContextSignals
     return "\n".join(lines) + "\n"
 
 
+# Label line of the machine-readable block; scripts/hop_close.py looks for it.
+_TRACE_LABEL = "Trace fields (JSON):"
+
+
+def _count_or_none(value) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _trace_fields(result: WorkerResult, signals: Optional[_ContextSignals]) -> dict:
+    """session_id, num_turns (last ResultMessage) and precompact_count of one result
+    entry; None for any value not available. Never raises."""
+    fields: dict = {"session_id": None, "num_turns": None, "precompact_count": None}
+    try:
+        session_id = getattr(result, "session_id", None)
+        if isinstance(session_id, str) and session_id:
+            fields["session_id"] = session_id
+        if signals is not None:
+            fields["num_turns"] = _count_or_none(getattr(signals.result, "num_turns", None))
+            if signals.precompact is not None:
+                fields["precompact_count"] = _count_or_none(signals.precompact.count)
+    except Exception:
+        pass
+    return fields
+
+
+def _format_trace_block(result: WorkerResult, signals: Optional[_ContextSignals]) -> str:
+    """The machine-readable block that ends every result entry."""
+    return "\n" + _TRACE_LABEL + "\n\n" + _fenced(json.dumps(_trace_fields(result, signals)), "json") + "\n"
+
+
 def _run_stamp() -> str:
     """Timestamp shared by the brief-record files of one run (YYYYMMDD-HHMMSS)."""
     return datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -681,7 +711,9 @@ class _BriefRecord:
     than any backtick run inside it). Each record_result() call adds a result entry
     under "## Result N: <kind> — <timestamp>", N being the number of the prompt it
     answers: the returned fields (self_critique verbatim) and the context-use
-    signals. Every call rewrites the whole file, so an entry whose
+    signals, then a "Trace fields (JSON):" line and a fenced json block with
+    session_id, num_turns and precompact_count (null when not available), which
+    scripts/hop_close.py reads. Every call rewrites the whole file, so an entry whose
     write failed is included by the next successful write. The file name is chosen
     on the first write and never replaces an existing file: if the name is taken,
     _2, _3, ... is appended. A write failure never raises: it prints a warning and
@@ -718,6 +750,7 @@ class _BriefRecord:
             body = _format_result_entry(result, signals)
         except Exception as exc:
             body = f"\nResult entry could not be formatted: {type(exc).__name__}: {exc}\n"
+        body += _format_trace_block(result, signals)
         self._entries.append(f"\n## Result {self._prompts}: {kind} — {stamp}\n{body}")
         self._write_or_warn(f"{kind} result")
 
