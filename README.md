@@ -46,7 +46,7 @@ From "Proven (evidence)" in [`docs/STATUS.md`](docs/STATUS.md), last reviewed 20
 | The MCP servers exist with the tools named in the docs | `servers/*/server.py` (11, 5, 1 and 2 tools) | — |
 | Servers are reproducibly pinned | `servers/*/uv.lock`, `servers/*/pyproject.toml` | — |
 | A coordinator exists with an automated acceptance check and a read-only Validator | `coordinator/acceptance.py`, `coordinator/orchestrator.py`, `coordinator/worker_registry.py` | — |
-| Coordinator mode is available per task but lightly proven: 328 offline tests; 4 opt-in live tests passed (2 smoke tests, 2 with the real Developer and Scout options); 19 live single-hop runs, 18 Developer on internal tasks (one wrongly failed by a path-base defect, since fixed) and one Scout; no multi-hop chain has run live; the blocked-fetch resume has not run live | `workers/orchestrator/MODE_SELECTION_PROTOCOL.md`, `coordinator/tests/`, owner's Track-record entries | Override lifted 2026-11-09; Developer runs 2026-11-12 to 2026-12-09; Scout run 2026-11-13; live tests 2026-11-20 and 2026-11-26 |
+| Coordinator mode is available per task but lightly proven: 328 offline tests; 4 opt-in live tests passed (2 smoke tests, 2 with the real Developer and Scout options); 20 live single-hop runs, 19 Developer on internal tasks (one wrongly failed by a path-base defect, since fixed) and one Scout; no multi-hop chain has run live; the blocked-fetch resume has not run live | `workers/orchestrator/MODE_SELECTION_PROTOCOL.md`, `coordinator/tests/`, owner's Track-record entries | Override lifted 2026-11-09; Developer runs 2026-11-12 to 2026-12-10; Scout run 2026-11-13; live tests 2026-11-20 and 2026-11-26 |
 | All five pipeline phase files exist and define their outputs | `pipeline/phases/01_research.md` to `05_publicize.md` | — |
 | A checker can verify a pipeline run's artifacts, ordering and the human gate | `scripts/check_pipeline_run.py` | — |
 | Five workers are defined | `workers/{developer,architect,content,researcher,scout}/CLAUDE.md` | — |
@@ -54,7 +54,7 @@ From "Proven (evidence)" in [`docs/STATUS.md`](docs/STATUS.md), last reviewed 20
 | Build-out history: 185 commits | `git rev-list --count c5ef8e7` (e4f93d5 to c5ef8e7; a snapshot) | 2026-03-30 to 2026-12-08 |
 | `doc_render` rendered and recalculated Office files from a sandboxed Content session (one test, before the code-review fixes) | `docs/STATUS.md` | 2026-12-08 |
 | `docs_fetcher` has offline tests | 174 passed, `servers/docs_fetcher/tests/` | — |
-| All seven maintenance scripts and five trace scripts have offline tests; servers, hooks, config templates and coordinator are covered by 1500 passing tests | `scripts/tests/`, `servers/*/tests/`, `tests/`, `coordinator/tests/`, `scripts/run_tests.py` | Run 2026-12-10 |
+| All seven maintenance scripts and five trace scripts have offline tests; servers, hooks, config templates and coordinator are covered by 1529 passing tests | `scripts/tests/`, `servers/*/tests/`, `tests/`, `coordinator/tests/`, `scripts/run_tests.py` | Run 2026-12-10 |
 | Write denies and sandboxed Bash blocked test writes from the worker folders | Owner's Track-record entries | 2026-11-07 |
 | Fetch cap refuses over-budget fetches | Owner-run live check, Track-record entry | 2026-11-07 |
 | Owner-reported, sanitized task outcomes | Owner's local Track-record log (not tracked) | — |
