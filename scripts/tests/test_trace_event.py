@@ -160,6 +160,8 @@ def test_every_written_event_validates(run, repo):
 @pytest.mark.parametrize("extra, field", [
     (("--decision", "maybe"), "data/decision"),
     (("--decision", "approved", "--ts", "2026-12-09 10:00"), "ts"),
+    (("--decision", "approved", "--ts", "2026-12-10T24:30:00Z"), "ts"),
+    (("--decision", "approved", "--ts", "2026-02-30T10:00:00Z"), "ts"),
 ])
 def test_invalid_event_is_printed_with_errors_and_not_written(run, repo, extra, field):
     code, out, err = run("gate", "--gate", "g", *extra)
@@ -392,3 +394,29 @@ def test_invalid_outcome_event_withholds_values(run, repo):
     assert code == 2 and "data/date: failed 'pattern'" in err
     assert SECRET not in err + out and "09/12/2026" not in err
     assert live_events(repo) == []
+
+
+# ---------------------------------------------------------------------------
+# Review fixes (2026-12-10)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("ts, count", [
+    ("2026-12-10T10:30:00Z", 0),
+    ("2026-12-10T10:30:00.123+00:00", 0),
+    ("2026-12-10T24:30:00Z", 1),
+    ("2026-12-10 10:30", 1),
+    (None, 0),
+])
+def test_ts_errors(te, ts, count):
+    errors = te.ts_errors({"ts": ts})
+    assert len(errors) == count and all(path == "ts" and keyword == "format" for path, keyword, _ in errors)
+
+
+def test_outcome_row_with_a_raw_line_separator_in_a_cell(run, repo):
+    log = write_log(repo, row(**{"Harness issues": "a\u2028b"}), row())
+    code, _, err = run("outcome", "--track-record", str(log), "--line", "5")
+    assert code == 0, err
+    code, _, err = run("outcome", "--track-record", str(log), "--line", "6")
+    assert code == 0, err
+    first, second = live_events(repo)
+    assert first["data"]["harness_issues"] == "a\u2028b" and second["data"]["harness_issues"] == "none"

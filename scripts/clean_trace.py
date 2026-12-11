@@ -19,8 +19,9 @@ Every kind then, at any depth (text: the whole text):
 - rewrite a file:// URL with an absolute path as the repo-relative path if it is under
   --repo-root ("file://<root>/a/b" -> "a/b"), else as <redacted-path>;
 - rewrite paths under --repo-root as repo-relative ("<root>/a/b" -> "a/b", "<root>" -> ".");
-- replace any other absolute path or "~/" path with <redacted-path>; a "~/" path also when
-  it follows a word character or "/" ("x/~/a");
+- replace any other absolute path or "~/" path with <redacted-path>; an absolute path also
+  when it follows ":" ("host:/a"), a "~/" path also when it follows a word character or "/"
+  ("x/~/a");
 - replace the home directory or --repo-root (any case) with <redacted-path> wherever it still
   appears, e.g. after a word character or "/" ("x<home>/a" -> "x<redacted-path>");
 - replace the home directory's Claude Code projects-folder name ("-Users-<user>-...", any
@@ -31,6 +32,7 @@ The denylist is a local text file, one name per line; blank lines and lines star
 with "#" are ignored. No denylist ships with this script.
 
 A JSONL line that is not valid JSON is dropped and reported on stderr by line number only.
+JSONL lines end at \n, \r\n or \r only, so a raw U+2028 inside a JSON string stays in its line.
 """
 import argparse
 import json
@@ -44,13 +46,17 @@ REDACTED_NAME = "<redacted-name>"
 
 # What a path runs over: everything up to whitespace, a quote or closing punctuation.
 PATH_TAIL = r"[^\s\"'<>|`)\]},;]*"
-# An absolute or home path: "/" not preceded by a word character, ":", "/", ".", "~" or "-"
-# (so URLs and relative paths are left alone), or "~/" not preceded by ":", ".", "~" or "-".
-# export_trace.py's leftover check uses this same pattern.
-ABS_PATH = re.compile(r"(?:(?<![\w:/.~-])/(?=[\w.-])|(?<![:.~-])~/)" + PATH_TAIL)
+# An absolute or home path: "/" not preceded by a word character, "/", ".", "~" or "-" and
+# followed by a path character (so URLs and relative paths are left alone: the first "/" of
+# "scheme://" is followed by "/", the second follows "/"; "host:/a" is a path), or "~/" not
+# preceded by ":", ".", "~" or "-". export_trace.py's leftover check uses this same pattern.
+ABS_PATH = re.compile(r"(?:(?<![\w/.~-])/(?=[\w.-])|(?<![:.~-])~/)" + PATH_TAIL)
 # A file URL with an absolute path (file:///a, file://localhost/a, file:/a); group 1 is the path.
 FILE_URL = re.compile(r"(?<![\w.+-])file:(?://(?:localhost)?)?(?=/[\w.-])(" + PATH_TAIL + ")",
                       re.IGNORECASE)
+# A JSONL line end. str.splitlines also splits at U+2028, U+2029, U+0085 and other
+# characters that may sit raw inside a JSON string.
+LINE_END = re.compile(r"\r\n|\r|\n")
 # The character rule of Claude Code's projects-folder names, as hop_close.slug applies it.
 SLUG_CHARS = re.compile(r"[^A-Za-z0-9]")
 
@@ -94,6 +100,14 @@ MODEL_USAGE_KEYS = (
 
 def is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def split_lines(text):
+    """The lines of text, split at \\n, \\r\\n or \\r only; a final line end adds no line."""
+    lines = LINE_END.split(text)
+    if lines[-1] == "":
+        lines.pop()
+    return lines
 
 
 def load_denylist(path):
@@ -300,7 +314,7 @@ def main():
             parser.error("input is not UTF-8 text")
         sys.stdout.write(clean_text(text, cleaner))
         sys.exit(0)
-    lines = source.read_text(encoding="utf-8").splitlines()
+    lines = split_lines(source.read_text(encoding="utf-8"))
     for number, value in clean_lines(lines, args.kind, cleaner):
         if value is None:
             print(f"line {number}: not valid JSON, dropped", file=sys.stderr)

@@ -61,7 +61,8 @@ FENCE_OPEN = r"(`{3,})(\S*)"
 PROMPT_HEADING = r"## [0-9]+\. .+ — ([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})"
 RESULT_HEADING = r"## Result [0-9]+: .+"
 RECORD_STAMP_FORMAT = "%Y-%m-%d %H:%M:%S"
-FETCH_BUDGET = r"fetch budget:\s*([0-9]+)"
+# "Fetch budget: 3", also with markdown emphasis around the label ("**Fetch budget:** 3").
+FETCH_BUDGET = r"fetch budget[*_]*:[\s*_]*([0-9]+)"
 SESSION_ID = r"[A-Za-z0-9-]{1,64}"
 WORKER = r"[a-z0-9_-]{1,40}"
 DEFAULT_VALIDATOR = "section scan (hop_close.py)"
@@ -364,7 +365,7 @@ def upsert(path, events):
     Raises Stop, writing nothing, if an existing line is not JSON."""
     existing = []
     if path.is_file():
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        for number, line in enumerate(summary.split_lines(path.read_text(encoding="utf-8")), start=1):
             if not line.strip():
                 continue
             try:
@@ -515,7 +516,7 @@ def main(argv=None):
         events = [brief, hop_run, hop_result]
         invalid = False
         for event in events:
-            errors = trace.validation_errors(validator, event)
+            errors = trace.validation_errors(validator, event) + trace.ts_errors(event)
             if errors:
                 trace.report_invalid(event, errors)
                 invalid = True

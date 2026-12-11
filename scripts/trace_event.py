@@ -17,7 +17,8 @@ Exit codes: 0 event appended, 2 bad invocation or invalid event (nothing written
 The header is filled here: event_id (a random UUID), ts (now, unless --ts), harness_commit
 (git rev-parse --verify HEAD), harness_dirty (git status --porcelain prints anything) and
 schema_version. The event is validated against contracts/trace.v0.1.schema.json before it is
-appended; an invalid event is printed with its errors and not written.
+appended, and its ts must be a time datetime.fromisoformat reads with an offset (as
+export_trace.py reads it); an invalid event is printed with its errors and not written.
 
 outcome reads one row of the owner's track-record log. The column names come from the header
 row of logs/TRACK_RECORD_TEMPLATE.md, never from the log. "Baseline estimate" and "Owner time"
@@ -81,6 +82,9 @@ NOT_RECORDED = "not recorded"
 CLAIMS_BANDS = ("1-3", "4+")
 SEPARATOR_CELL = r":?-+:?"
 UNESCAPED_PIPE = r"(?<!\\)\|"
+# A line end of the track-record log. str.splitlines also splits at U+2028, U+2029, U+0085
+# and other characters, which would split a row and shift later line numbers.
+LINE_END = re.compile(r"\r\n|\r|\n")
 
 
 class Stop(Exception):
@@ -179,6 +183,22 @@ def load_validator(repo_root):
     return Draft202012Validator(json.loads(schema_file.read_text(encoding="utf-8")))
 
 
+def ts_errors(event):
+    """[("ts", "format", message)] if the event's ts is a string that datetime.fromisoformat
+    cannot read or that has no offset, else []. The schema's ts pattern accepts times such as
+    hour 24 that export_trace.py cannot read; a ts that is not a string is left to the schema."""
+    value = event.get("ts")
+    if not isinstance(value, str):
+        return []
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return [("ts", "format", "not a readable ISO 8601 time")]
+    if moment.tzinfo is None:
+        return [("ts", "format", "ISO 8601 time without an offset")]
+    return []
+
+
 def validation_errors(validator, event):
     """[(path, keyword, message)] for every schema error, sorted by path."""
     errors = []
@@ -264,7 +284,9 @@ def outcome_from_row(template_path, track_record_path, line_number):
     path = Path(track_record_path)
     if not path.is_file():
         raise Stop("--track-record is not a file")
-    lines = path.read_text(encoding="utf-8").splitlines()
+    lines = LINE_END.split(path.read_text(encoding="utf-8"))
+    if lines[-1] == "":
+        lines.pop()
     if not 1 <= line_number <= len(lines):
         raise Stop(f"--line {line_number} is outside the file ({len(lines)} lines)")
     cells = split_row(lines[line_number - 1])
@@ -450,7 +472,7 @@ def main(argv=None):
         event_id=str(uuid.uuid4()),
     )
     event["data"] = data
-    errors = validation_errors(validator, event)
+    errors = validation_errors(validator, event) + ts_errors(event)
     if errors:
         report_invalid(event, errors, withhold_values=args.event == "outcome")
         sys.exit(2)

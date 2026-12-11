@@ -446,7 +446,8 @@ def test_name_that_matches_a_fixed_value_stops_after_cleaning(run, env):
     ("x/~/notes", True),
     ("projects/-home-like-me-repo/a.jsonl", True),
     ("x/nonexistent-root-for-test/a", True),
-    ("see profile:/x and file.md", False),
+    ("see profile:/x and file.md", True),
+    ("see host:/Volumes/ClientName/data", True),
     ("a `/<redacted-path>` form", False),
     ("https://example.org/<redacted-path>", False),
     ("<redacted-path>/x", False),
@@ -801,3 +802,49 @@ def test_list_candidates_needs_the_window(et, capsys):
     with pytest.raises(SystemExit) as info:
         et.main(["--list-candidates", "--since", "2026-12-09T10:00:00Z"])
     assert info.value.code == 2 and "--until" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Review fixes (2026-12-10)
+# ---------------------------------------------------------------------------
+
+LS = "\u2028"
+
+
+def raw_line(value):
+    """value as one JSON line, each escaped U+2028 written as the raw character."""
+    return json.dumps(value).replace("\\u2028", LS)
+
+
+def test_raw_line_separator_inside_a_json_string_stays_in_its_line(run, env):
+    env.write([raw_line(env.gate("2026-12-09T10:00:00Z", note=f"a{LS}b")), env.gate("2026-12-09T10:01:00Z")])
+    code, _, err = run()
+    assert code == 0, err
+    lines = (env.bundle / "events.jsonl").read_text(encoding="utf-8").split("\n")
+    assert [json.loads(line)["data"]["note"] for line in lines if line] == [f"a{LS}b", None]
+
+
+def test_transcript_and_live_readers_keep_a_raw_line_separator(et, tmp_path):
+    transcript = write_jsonl(tmp_path / "s.jsonl", [raw_line({"type": "user", "x": f"a{LS}b"}), {"type": "user"}])
+    assert et.read_transcript(transcript) == ([(1, {"type": "user", "x": f"a{LS}b"}), (2, {"type": "user"})], 0)
+    live = tmp_path / "output" / "intermediate_outputs" / "t" / "trace_live_x.jsonl"
+    write_jsonl(live, [raw_line({"event": "gate", "ts": "2026-12-09T10:00:00Z",
+                                 "data": {"decision": "approved", "note": f"a{LS}b"}})])
+    found, skipped = et.live_decisions(tmp_path)
+    assert skipped == 0 and [(event, decision) for _, event, decision in found] == [("gate", "approved")]
+
+
+def test_relative_repo_root_does_not_flag_relative_paths(et, env, capsys, monkeypatch):
+    text = b"Write the report to ../../output/intermediate_outputs/x/report.md\n"
+    orchestrator = env.repo / "workers" / "orchestrator"
+    orchestrator.mkdir(parents=True)
+    brief = env.ref("out/brief.md", text)
+    env.write(rebuilt=[env.brief(1, "2026-12-09T09:00:00Z", brief)])
+    monkeypatch.chdir(orchestrator)
+    with pytest.raises(SystemExit) as info:
+        et.main(["--topic", TOPIC, "--task-id", TASK, "--repo-root", "../..",
+                 "--projects-root", str(env.projects)])
+    err = capsys.readouterr().err
+    assert info.value.code == 0, err
+    (entry,) = env.manifest()["artifacts"]
+    assert (env.bundle / entry["artifact"]).read_bytes() == text

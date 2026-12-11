@@ -117,7 +117,7 @@ def sha256(data):
 def read_events(path, label):
     """[(line number, event)] of a trace file; raise Stop on a line that is not a JSON object."""
     events = []
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    for number, line in enumerate(clean_trace.split_lines(path.read_text(encoding="utf-8")), start=1):
         if not line.strip():
             continue
         try:
@@ -252,7 +252,7 @@ def build_artifacts(events, repo_root, cleaner):
 def read_transcript(path):
     """([(line number, JSON object)], count of lines that are not a JSON object)."""
     rows, bad = [], 0
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    for number, line in enumerate(clean_trace.split_lines(path.read_text(encoding="utf-8")), start=1):
         if not line.strip():
             continue
         try:
@@ -361,7 +361,7 @@ def live_decisions(repo_root):
     """([(ts, event, decision)] of every gate and correction in any trace_live file, lines skipped)."""
     found, skipped = [], 0
     for path in sorted((Path(repo_root) / "output" / "intermediate_outputs").glob("*/trace_live_*.jsonl")):
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in clean_trace.split_lines(path.read_text(encoding="utf-8")):
             if not line.strip():
                 continue
             try:
@@ -625,7 +625,7 @@ def main(argv=None):
         files["events.jsonl"] = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in cleaned).encode("utf-8")
         files["manifest.json"] = (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
-        literals = [str(Path.home()), str(repo_root), str(repo_root.resolve())]
+        literals = [str(Path.home()), *clean_trace.absolute_forms(repo_root)]
         hits = leftovers(files, cleaner, literals)
         if hits:
             for name, number in hits:

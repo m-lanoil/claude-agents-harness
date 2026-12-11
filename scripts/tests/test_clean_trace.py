@@ -227,6 +227,8 @@ def test_file_url_next_to_repo_root_is_redacted(home_cleaner, tmp_path):
     ("word/home-like/some.one", "word<redacted-path>"),
     ("x/~/notes/plan.md", "x/<redacted-path>"),
     ("notes~/plan.md", "notes<redacted-path>"),
+    ("see host:/Volumes/ClientName/data", "see host:<redacted-path>"),
+    ("see profile:/x and file.md: done", "see profile:<redacted-path> and file.md: done"),
 ])
 def test_paths_glued_after_a_word_or_slash_are_redacted(home_cleaner, text, cleaned):
     assert home_cleaner.text(text) == cleaned
@@ -258,7 +260,6 @@ def test_project_slug_rule(ns):
     "https://example.org/docs/page.html",
     "http://localhost:8000/a/b",
     "output/intermediate/report.md",
-    "see profile:/x and file.md: done",
     "n/a and 1-3 claims",
 ])
 def test_urls_and_relative_paths_unchanged_with_a_home(home_cleaner, text):
@@ -373,3 +374,35 @@ def test_bad_invocation_exits_2(run_cli, tmp_path, monkeypatch, args):
     monkeypatch.chdir(tmp_path)
     code, _, _ = run_cli(*[a.replace("{src}", str(source)) for a in args])
     assert code == 2
+
+
+# a path after ":" (review 2026-12-10)
+
+@pytest.mark.parametrize("text, found", [
+    ("see host:/Volumes/ClientName/data", ["/Volumes/ClientName/data"]),
+    ("PATH=/a:/b", ["/a:/b"]),
+    ("https://example.org/a and http://localhost:8000/a/b", []),
+])
+def test_abs_path_after_a_colon_but_not_in_a_url(ns, text, found):
+    assert [m.group(0) for m in ns["ABS_PATH"].finditer(text)] == found
+
+
+# JSONL line ends (review 2026-12-10)
+
+@pytest.mark.parametrize("text, lines", [
+    ("", []),
+    ("a", ["a"]),
+    ("a\n", ["a"]),
+    ("a\n\nb\r\nc\rd", ["a", "", "b", "c", "d"]),
+    ("a\u2028b\u2029c\x85d\x0be\x0cf\x1cg\n", ["a\u2028b\u2029c\x85d\x0be\x0cf\x1cg"]),
+])
+def test_split_lines_breaks_at_universal_newlines_only(ns, text, lines):
+    assert ns["split_lines"](text) == lines
+
+
+def test_cli_keeps_a_raw_line_separator_inside_a_json_string(run_cli, tmp_path):
+    source = tmp_path / "e.jsonl"
+    source.write_text('{"data": {"note": "a\u2028b"}}\n{"data": {"note": "c"}}\n', encoding="utf-8")
+    code, out, err = run_cli(source, "--kind", "event", "--repo-root", tmp_path)
+    assert code == 0 and err == ""
+    assert [json.loads(line) for line in out] == [{"data": {"note": "a\u2028b"}}, {"data": {"note": "c"}}]

@@ -393,3 +393,10 @@ def test_events_validate_against_the_contract(summarise, tmp_path):
     ]
     for event in events:
         assert [error.message for error in validator.iter_errors(event)] == []
+
+
+def test_read_jsonl_keeps_a_raw_line_separator_inside_a_json_string(tmp_path):
+    namespace = runpy.run_path(str(SCRIPT), run_name="summarize_under_test")
+    path = tmp_path / "s.jsonl"
+    path.write_text('{"type": "user", "note": "a\u2028b"}\n{"type": "assistant"}\n', encoding="utf-8")
+    assert namespace["read_jsonl"](path) == ([{"type": "user", "note": "a\u2028b"}, {"type": "assistant"}], 0)

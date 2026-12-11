@@ -463,3 +463,34 @@ def test_project_folders_match_case_insensitively(hc, tmp_path):
     found = hc.project_folders(root, "/Users/x/Desktop/personal/repo")
     assert [p.name for p in found] == ["-Users-x-Desktop-Personal-repo"]
     assert hc.project_folders(tmp_path / "absent", "/x") == []
+
+
+# ---------------------------------------------------------------------------
+# Review fixes (2026-12-10)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text, budget", [
+    ("- **Fetch budget:** 7 distinct URLs\n", 7),
+    ("**Fetch budget**: 4 sources\n", 4),
+    ("_Fetch budget:_ 2\n", 2),
+])
+def test_fetch_budget_with_markdown_emphasis(close, env, text, budget):
+    env.brief.write_text(text, encoding="utf-8")
+    assert close()[0] == 0
+    assert env.by_event()["brief"]["data"]["fetch_budget"] == budget
+
+
+@pytest.mark.parametrize("ts", ["2026-12-10T24:30:00Z", "2026-02-30T10:00:00Z"])
+def test_unreadable_brief_ts_is_refused_before_writing(close, env, ts):
+    code, _, err = close("--brief-ts", ts)
+    assert code == 2 and "invalid event" in err and "ts: format:" in err
+    assert not env.target.exists()
+
+
+def test_upsert_keeps_a_raw_line_separator_inside_a_json_string(hc, tmp_path):
+    path = tmp_path / "trace_rebuilt_x.jsonl"
+    path.write_text('{"event_id": "e1", "note": "a\u2028b"}\n{"event_id": "e2"}\n', encoding="utf-8")
+    assert hc.upsert(path, [{"event_id": "e2", "note": "new"}]) == 1
+    lines = path.read_text(encoding="utf-8").split("\n")
+    assert [json.loads(line) for line in lines if line] == [
+        {"event_id": "e1", "note": "a\u2028b"}, {"event_id": "e2", "note": "new"}]

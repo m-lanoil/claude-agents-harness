@@ -59,6 +59,7 @@ TOKEN_KEYS = {
     "cache_creation": "cacheCreationInputTokens",
 }
 CONTEXT_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+LINE_END = re.compile(r"\r\n|\r|\n")
 
 
 def is_count(value):
@@ -73,10 +74,20 @@ def identifier(value):
     return value if IDENTIFIER.fullmatch(value) else UNRECOGNISED
 
 
+def split_lines(text):
+    """The lines of text, split at \\n, \\r\\n or \\r only; a final line end adds no line.
+    str.splitlines also splits at U+2028 and other characters that may sit raw inside a
+    JSON string."""
+    lines = LINE_END.split(text)
+    if lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def read_jsonl(path):
     """Return (list of JSON objects, count of lines that were not a JSON object)."""
     rows, bad = [], 0
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in split_lines(path.read_text(encoding="utf-8")):
         if not line.strip():
             continue
         try:
