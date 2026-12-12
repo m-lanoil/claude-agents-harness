@@ -66,7 +66,7 @@ What is not shown, including success rates, cost per task and any end-to-end pip
 - `.claude/`: settings templates for the root session (hooks, enabled servers).
 - `.github/`: CI workflow and pull request template.
 - `coordinator/`: Agent SDK coordinator, its README and offline tests.
-- `contracts/`: the trace data contract (JSON Schema) and its valid and invalid fixtures.
+- `contracts/`: a pinned copy of the trace data contract (JSON Schema) and its fixtures; the main copy lives in the separate harness-lab repo.
 - `docs/`: operator guide, status and the protocols run from a root session.
 - `logs/`: blank templates of the gitignored runtime logs, plus the ephemeral task-log protocol.
 - `output/`: placeholder folders for gitignored deliverables, plus an archive template.
