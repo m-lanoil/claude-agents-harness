@@ -28,12 +28,15 @@ Cleaning: the denylist is logs/trace_denylist.txt unless --denylist; a missing f
 the export, an empty one is allowed. After cleaning, every bundle file is checked line by
 line for a denylisted name, any path form the cleaner redacts, the repo root or the home
 directory. Any hit stops the export and is reported by file and line number only.
+events.jsonl and manifest.json keep non-ASCII text as it is, except U+2028, U+2029 and U+0085,
+which are written as \\u escapes so that str.splitlines does not split a line there.
 
 Cross-check (--orchestrator-session, repeatable; the owner confirms the sessions, e.g. from
 --list-candidates): in each orchestrator transcript, an owner prompt is a main-chain "user"
-line that is neither a tool result nor isMeta. A prompt that follows an assistant turn whose
-last text block ends with "?" needs a gate event; any other prompt that contains a word of
-CORRECTION_KEYWORDS needs a correction event, or a gate whose decision is revised or
+line that is neither a tool result nor isMeta, and whose origin.kind is "human" (a line without
+one counts unless its text starts with NOTIFICATION_TAG). A prompt that follows an assistant
+turn whose last text block ends with "?" needs a gate event; any other prompt that contains a
+word of CORRECTION_KEYWORDS needs a correction event, or a gate whose decision is revised or
 rejected. An owner answer is a main-chain "user" line with a tool_result for a main-chain
 assistant tool_use named AskUserQuestion (matched by tool_use_id; the answer itself is never
 read); it needs a gate event. The event is looked for in every
@@ -72,6 +75,10 @@ REVISING_DECISIONS = ("revised", "rejected")
 # by PLACEHOLDER_PROBE before the search.
 LEFTOVER_PATH = clean_trace.ABS_PATH
 DIALOG_TOOL = "AskUserQuestion"
+OWNER_ORIGIN = "human"
+NOTIFICATION_TAG = "<task-notification"
+# Line breaks of str.splitlines that json.dumps(ensure_ascii=False) leaves raw in a string.
+RAW_LINE_BREAKS = {"\u2028": "\\u2028", "\u2029": "\\u2029", "\x85": "\\u0085"}
 PLACEHOLDERS = (clean_trace.REDACTED_NAME, clean_trace.REDACTED_PATH)
 # Stands in for a placeholder in the leftover check and must block a path match on both
 # sides: "<" cannot follow a path's leading "/" ("/<redacted-path>" is not a path), and "_"
@@ -284,8 +291,9 @@ def assistant_texts(line):
             if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)]
 
 
-def owner_prompt_text(line):
-    """The text of a main-chain owner prompt ("" if it has none), or None if the line is not one."""
+def prompt_text(line):
+    """The text of a main-chain prompt, whoever sent it ("" if it has none), or None if the
+    line is not one."""
     if line.get("type") != "user" or not main_chain(line) or line.get("isMeta") is True:
         return None
     message = line.get("message")
@@ -300,6 +308,21 @@ def owner_prompt_text(line):
         return None
     return "\n".join(b["text"] for b in content
                      if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))
+
+
+def from_owner(line, text):
+    """Whether a prompt line with this text was sent by the owner, not by Claude Code."""
+    origin = line.get("origin")
+    kind = origin.get("kind") if isinstance(origin, dict) else None
+    if kind is not None:
+        return kind == OWNER_ORIGIN
+    return not text.startswith(NOTIFICATION_TAG)
+
+
+def owner_prompt_text(line):
+    """The text of a main-chain owner prompt ("" if it has none), or None if the line is not one."""
+    text = prompt_text(line)
+    return text if text is not None and from_owner(line, text) else None
 
 
 def ends_with_question(text):
@@ -357,9 +380,9 @@ def owner_prompts(rows):
     return prompts, latest
 
 
-def live_decisions(repo_root):
-    """([(ts, event, decision)] of every gate and correction in any trace_live file, lines skipped)."""
-    found, skipped = [], 0
+def live_events(repo_root):
+    """([event] of every JSON object in any trace_live file, count of lines that are not JSON)."""
+    events, bad = [], 0
     for path in sorted((Path(repo_root) / "output" / "intermediate_outputs").glob("*/trace_live_*.jsonl")):
         for line in clean_trace.split_lines(path.read_text(encoding="utf-8")):
             if not line.strip():
@@ -367,16 +390,26 @@ def live_decisions(repo_root):
             try:
                 event = json.loads(line)
             except json.JSONDecodeError:
-                skipped += 1
+                bad += 1
                 continue
-            if not isinstance(event, dict) or event.get("event") not in ("gate", "correction"):
-                continue
-            moment = parse_ts(event.get("ts"))
-            if moment is None:
-                skipped += 1
-                continue
-            data = event.get("data") if isinstance(event.get("data"), dict) else {}
-            found.append((moment, event["event"], data.get("decision")))
+            if isinstance(event, dict):
+                events.append(event)
+    return events, bad
+
+
+def live_decisions(repo_root):
+    """([(ts, event, decision)] of every gate and correction in any trace_live file, lines skipped)."""
+    events, skipped = live_events(repo_root)
+    found = []
+    for event in events:
+        if event.get("event") not in ("gate", "correction"):
+            continue
+        moment = parse_ts(event.get("ts"))
+        if moment is None:
+            skipped += 1
+            continue
+        data = event.get("data") if isinstance(event.get("data"), dict) else {}
+        found.append((moment, event["event"], data.get("decision")))
     return found, skipped
 
 
@@ -387,7 +420,8 @@ def satisfies(check, event, decision):
 
 
 def session_flags(session_id, prompts, latest, decisions):
-    """[{id, check, ts}] for each owner prompt whose check finds no event in its window."""
+    """[{id, check, ts}] for each owner prompt whose check finds no event in its window. The last
+    prompt's window ends at latest, or is open if latest is None."""
     flags = []
     for index, prompt in enumerate(prompts):
         if prompt["after_question"]:
@@ -498,6 +532,14 @@ def leftovers(files, cleaner, literals):
                     or cleaner.has_other_path(probe) or any(literal in line.casefold() for literal in folded)):
                 hits.append((name, number))
     return hits
+
+
+def escape_line_breaks(data):
+    """JSON bytes with each raw character of RAW_LINE_BREAKS written as its \\u escape."""
+    text = data.decode("utf-8")
+    for raw, escaped in RAW_LINE_BREAKS.items():
+        text = text.replace(raw, escaped)
+    return text.encode("utf-8")
 
 
 def write_bundle(export_root, task_id, files, stamp):
@@ -631,6 +673,11 @@ def main(argv=None):
             for name, number in hits:
                 print(f"  leftover: {name} line {number}", file=sys.stderr)
             raise Stop(f"{len(hits)} line(s) still hold a denylisted name or an absolute path; nothing exported")
+
+        # After the leftover check: a name or path right after an escape would follow its last
+        # digit, a word character, and the check would not see it.
+        for name in ("events.jsonl", "manifest.json"):
+            files[name] = escape_line_breaks(files[name])
 
         stamp = re.sub(r"[^0-9TZ]", "", exported_at)
         target, moved = write_bundle(export_root, args.task_id, files, stamp)

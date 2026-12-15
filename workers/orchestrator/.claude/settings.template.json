@@ -15,6 +15,21 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/../../scripts/check_live_gates.py"
+            ],
+            "timeout": 30,
+            "statusMessage": "Checking for unrecorded owner decisions..."
+          }
+        ]
+      }
     ]
   }
 }

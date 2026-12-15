@@ -20,8 +20,8 @@ Every kind then, at any depth (text: the whole text):
   --repo-root ("file://<root>/a/b" -> "a/b"), else as <redacted-path>;
 - rewrite paths under --repo-root as repo-relative ("<root>/a/b" -> "a/b", "<root>" -> ".");
 - replace any other absolute path or "~/" path with <redacted-path>; an absolute path also
-  when it follows ":" ("host:/a"), a "~/" path also when it follows a word character or "/"
-  ("x/~/a");
+  when it follows ":" ("host:/a") or "://" ("vscode:///a"), a "~/" path also when it follows
+  a word character, "/" or ":" ("x/~/a", "host:~/a");
 - replace the home directory or --repo-root (any case) with <redacted-path> wherever it still
   appears, e.g. after a word character or "/" ("x<home>/a" -> "x<redacted-path>");
 - replace the home directory's Claude Code projects-folder name ("-Users-<user>-...", any
@@ -48,9 +48,11 @@ REDACTED_NAME = "<redacted-name>"
 PATH_TAIL = r"[^\s\"'<>|`)\]},;]*"
 # An absolute or home path: "/" not preceded by a word character, "/", ".", "~" or "-" and
 # followed by a path character (so URLs and relative paths are left alone: the first "/" of
-# "scheme://" is followed by "/", the second follows "/"; "host:/a" is a path), or "~/" not
-# preceded by ":", ".", "~" or "-". export_trace.py's leftover check uses this same pattern.
-ABS_PATH = re.compile(r"(?:(?<![\w/.~-])/(?=[\w.-])|(?<![:.~-])~/)" + PATH_TAIL)
+# "scheme://" is followed by "/", the second follows "/"; "host:/a" is a path), or the third
+# "/" of "scheme:///a" (a URL with a host has none there), or "~/" not preceded by ".", "~"
+# or "-". export_trace.py's leftover check uses this same pattern.
+ABS_PATH = re.compile(
+    r"(?:(?:(?<![\w/.~-])|(?<=://))/(?=[\w.-])|(?<![.~-])~/)" + PATH_TAIL)
 # A file URL with an absolute path (file:///a, file://localhost/a, file:/a); group 1 is the path.
 FILE_URL = re.compile(r"(?<![\w.+-])file:(?://(?:localhost)?)?(?=/[\w.-])(" + PATH_TAIL + ")",
                       re.IGNORECASE)

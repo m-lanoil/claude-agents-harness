@@ -494,3 +494,15 @@ def test_upsert_keeps_a_raw_line_separator_inside_a_json_string(hc, tmp_path):
     lines = path.read_text(encoding="utf-8").split("\n")
     assert [json.loads(line) for line in lines if line] == [
         {"event_id": "e1", "note": "a\u2028b"}, {"event_id": "e2", "note": "new"}]
+
+
+@pytest.mark.parametrize("text, budget", [
+    ("**Fetch budget:** 7\n\nSuggested fetch budget: 1 source.\n", 1),
+    ("The old one had **Fetch budget:** 7.\n- **Suggested fetch budget:** 2 sources\n", 2),
+    ("> Suggested fetch budget: 7\n1. _Suggested fetch budget:_ 3\nSuggested fetch budget: 9\n", 3),
+    ("Keep to the fetch budget: 5 pages.\n", 5),
+])
+def test_the_briefs_own_budget_line_wins_over_a_quoted_one(close, env, text, budget):
+    env.brief.write_text(text, encoding="utf-8")
+    assert close()[0] == 0
+    assert env.by_event()["brief"]["data"]["fetch_budget"] == budget

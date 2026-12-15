@@ -448,6 +448,9 @@ def test_name_that_matches_a_fixed_value_stops_after_cleaning(run, env):
     ("x/nonexistent-root-for-test/a", True),
     ("see profile:/x and file.md", True),
     ("see host:/Volumes/ClientName/data", True),
+    ("see host:~/data/a", True),
+    ("open vscode:///Volumes/Client/a now", True),
+    ("open vscode://<redacted-path> now", False),
     ("a `/<redacted-path>` form", False),
     ("https://example.org/<redacted-path>", False),
     ("<redacted-path>/x", False),
@@ -848,3 +851,52 @@ def test_relative_repo_root_does_not_flag_relative_paths(et, env, capsys, monkey
     assert info.value.code == 0, err
     (entry,) = env.manifest()["artifacts"]
     assert (env.bundle / entry["artifact"]).read_bytes() == text
+
+
+# ---------------------------------------------------------------------------
+# Review follow-ups (2026-12-14)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("fields, text, owner", [
+    ({"origin": {"kind": "task-notification"}}, "done", False),
+    ({"origin": {"kind": "human"}}, "<task-notification> is what I saw", True),
+    ({}, "<task-notification>done</task-notification>", False),
+    ({}, "done", True),
+    ({"origin": {}}, "done", True),
+])
+def test_owner_prompt_by_origin(et, fields, text, owner):
+    assert et.owner_prompt_text(user(text, None, **fields)) == (text if owner else None)
+
+
+def test_task_notification_is_not_cross_checked(run, env):
+    env.write([env.gate("2026-12-09T10:03:00Z")])
+    orchestrator_transcript(env, rows=[
+        assistant("Ready?", "2026-12-09T10:00:00.000Z"),
+        user("wrong", "2026-12-09T10:01:00.000Z", origin={"kind": "task-notification"}),
+        user("go", "2026-12-09T10:02:00.000Z", origin={"kind": "human"}),
+        assistant("Ok.", "2026-12-09T10:04:00.000Z"),
+    ])
+    assert run("--orchestrator-session", S1)[0] == 0
+    assert env.manifest()["cross_check"]["open_flags"] == []
+
+
+def test_unicode_line_breaks_are_escaped_and_other_text_is_kept(run, env):
+    path = "out/caf\u00e9 a\u2028b\u2029c\x85d.md"
+    env.write([env.correction("2026-12-09T10:00:00Z", before_ref={"path": path, "sha256": "ab" * 32})])
+    code, _, err = run()
+    assert code == 0, err
+    for name in ("events.jsonl", "manifest.json"):
+        text = (env.bundle / name).read_bytes().decode("utf-8")
+        assert text.splitlines() == text.split("\n")[:-1], name
+        assert "caf\u00e9 a\\u2028b\\u2029c\\u0085d.md" in text, name
+    assert env.events()[0]["data"]["before_ref"]["path"] == path
+    assert env.manifest()["artifacts"][0]["path"] == path
+
+
+def test_leftover_check_sees_a_name_right_after_a_line_separator(et, run, env, monkeypatch):
+    # The cleaner would redact the name, so it is switched off for the events.
+    monkeypatch.setattr(et, "clean_events", lambda events, cleaner, validator: events)
+    env.write([env.gate("2026-12-09T10:00:00Z", note=f"a{LS}{NAME}")])
+    code, _, err = run()
+    assert code == 2 and "leftover: events.jsonl line 1" in err
+    assert not env.bundle.exists()

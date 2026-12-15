@@ -406,3 +406,23 @@ def test_cli_keeps_a_raw_line_separator_inside_a_json_string(run_cli, tmp_path):
     code, out, err = run_cli(source, "--kind", "event", "--repo-root", tmp_path)
     assert code == 0 and err == ""
     assert [json.loads(line) for line in out] == [{"data": {"note": "a\u2028b"}}, {"data": {"note": "c"}}]
+
+
+# "~/" after ":" and the third "/" of a URL without a host (2026-12-14)
+
+@pytest.mark.parametrize("text, found", [
+    ("see host:~/data/a", ["~/data/a"]),
+    ("open vscode:///Volumes/Client/a now", ["/Volumes/Client/a"]),
+    ("https://code.claude.com/docs/en/hooks", []),
+    ("http://localhost:8000/a/b", []),
+])
+def test_abs_path_after_a_colon_or_an_empty_url_host(ns, text, found):
+    assert [m.group(0) for m in ns["ABS_PATH"].finditer(text)] == found
+
+
+@pytest.mark.parametrize("text, cleaned", [
+    ("see host:~/data/a", "see host:<redacted-path>"),
+    ("open vscode:///Volumes/Client/a now", "open vscode://<redacted-path> now"),
+])
+def test_paths_after_a_colon_or_an_empty_url_host_are_redacted(home_cleaner, text, cleaned):
+    assert home_cleaner.text(text) == cleaned

@@ -26,7 +26,8 @@ observed convention, not a documented one). --transcripts-dir replaces that look
 Events (event_id is a UUID derived from task id, hop and event name, so a rerun replaces the
 three events in place and never duplicates them; other lines of the file are kept as they are):
 - brief: brief_ref and output_ref (the deliverable) are path + sha256 at hop close.
-  fetch_budget is --fetch-budget, else the first "fetch budget: <n>" in the brief, else null.
+  fetch_budget is --fetch-budget, else the first line starting "Suggested fetch budget: <n>"
+  in the brief, else its first "fetch budget: <n>", else null.
   ts is --brief-ts, else the first prompt time of the hop record (local time), else the brief
   file's modified time.
 - hop_run: the counting of summarize_transcripts.py over the hop's sessions. Coordinator mode
@@ -63,6 +64,10 @@ RESULT_HEADING = r"## Result [0-9]+: .+"
 RECORD_STAMP_FORMAT = "%Y-%m-%d %H:%M:%S"
 # "Fetch budget: 3", also with markdown emphasis around the label ("**Fetch budget:** 3").
 FETCH_BUDGET = r"fetch budget[*_]*:[\s*_]*([0-9]+)"
+# The brief's own budget line, which wins over a budget quoted elsewhere in the brief. A list
+# marker and markdown emphasis may come before the label.
+SUGGESTED_BUDGET = (r"^[ \t]*(?:(?:[-*+]|[0-9]+[.)])[ \t]+)?[*_]*suggested fetch budget[*_]*:"
+                    r"[ \t*_]*([0-9]+)")
 SESSION_ID = r"[A-Za-z0-9-]{1,64}"
 WORKER = r"[a-z0-9_-]{1,40}"
 DEFAULT_VALIDATOR = "section scan (hop_close.py)"
@@ -201,7 +206,8 @@ def parse_time(text, flag, parser):
 def fetch_budget(args, brief_text):
     if args.fetch_budget is not None:
         return args.fetch_budget
-    match = re.search(FETCH_BUDGET, brief_text, flags=re.IGNORECASE)
+    match = (re.search(SUGGESTED_BUDGET, brief_text, flags=re.IGNORECASE | re.MULTILINE)
+             or re.search(FETCH_BUDGET, brief_text, flags=re.IGNORECASE))
     return int(match.group(1)) if match else None
 
 
