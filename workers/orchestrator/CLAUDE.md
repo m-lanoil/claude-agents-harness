@@ -42,6 +42,7 @@ The coordinator runs this automatically after each worker invocation: file exist
 
 ## Task Start Checklist
 Before taking ANY action on a new task, run through this checklist in order.
+0. **One task per session**: if this session has already closed a routed task (outcome recorded or task log archived), do not start another one here, even when the owner says to start the next task. Run nothing for it; give the launch command and a ready-to-paste opening line for a fresh session. Follow-ups to the closed task are fine. Start here only if the owner explicitly says to use this session.
 1. **Classify the task**: Code/implementation (→ Developer)? Architecture/technology selection (→ Architect)? Research-grounded written deliverable or document review (→ Content)? Technical documentation (→ Developer, or Multi-Hop Developer+Architect if architecture rationale is needed)? Infrastructure (→ handle here)?
    - **Code + Architecture**: Primary deliverable decides — running artifact → Developer first; recommendation → Architect first. Use Multi-Hop for the secondary.
    - **Technical documentation** (READMEs, setup guides, usage docs, API references): Developer. If the document requires system-level architecture rationale beyond what the code reveals, use Multi-Hop: Developer first, Architect for the architecture section.
