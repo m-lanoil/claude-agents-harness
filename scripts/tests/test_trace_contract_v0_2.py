@@ -18,24 +18,29 @@ OLD_EVENTS = ["task_opened", "brief", "hop_run", "hop_result", "gate", "correcti
               "outcome", "archived"]
 NEW_EVENTS = ["hop_steps", "orchestrator_run"]
 FIX_COUNTS = ["unsupported_claims_fixed", "deliverable_faults_fixed", "process_errors_fixed"]
+PLACES = ["fault_at", "needed_info_at"]
 # What each v0.1 event gains and loses; events not listed are unchanged.
-ADDED = {"hop_run": ["context"], "hop_result": ["checks"], "correction": FIX_COUNTS, "outcome": FIX_COUNTS}
+ADDED = {"hop_run": ["context"], "hop_result": ["checks"], "correction": FIX_COUNTS + PLACES,
+         "outcome": FIX_COUNTS}
 REMOVED = {"correction": ["claims_fixed"], "outcome": ["claims_fixed"]}
 NEW_OBJECTS = {
     "context": ["sessions"],
-    "context_session": ["session_id", "window_tokens", "points", "start_tokens", "own_output_tokens",
-                        "other_tokens_estimate", "tools"],
+    "context_session": ["session_id", "window_tokens", "points", "compactions", "start_tokens",
+                        "own_output_tokens", "other_tokens_estimate", "tools"],
     "context_point": ["n", "ts", "context_tokens", "output_tokens"],
+    "compaction": ["after_reply", "ts", "trigger", "tokens_before", "tokens_after"],
     "context_tool": ["tool", "mcp_server", "calls", "tokens_estimate"],
     "step_list": ["complete", "incomplete_reasons", "step_count", "not_fully_known_count", "session_ids",
                   "missing_session_ids", "watched_folders", "steps"],
-    "step": ["n", "session_id", "tool_use_id", "sidechain", "ts", "tool", "target", "result", "changes",
-             "reads_recorded", "outside_sandbox", "fully_known", "unknown_reasons", "context_tokens_estimate"],
+    "step": ["n", "session_id", "tool_use_id", "reply", "sidechain", "ts", "tool", "target", "result",
+             "changes", "reads_recorded", "outside_sandbox", "fully_known", "unknown_reasons",
+             "context_tokens_estimate"],
     "changes": ["added", "changed", "deleted", "generated", "uncredited"],
     "changed_file": ["path", "sha256"],
     "folder_counts": ["path", "added", "changed", "deleted"],
     "check": ["rule", "result", "reason", "steps", "items"],
     "check_item": ["item", "result", "detail", "steps"],
+    "place_or_null": ["session_id", "reply", "step"],
 }
 # The keyword each invalid fixture must fail on, and nothing else.
 EXPECTED_FAILURE = {
@@ -49,15 +54,27 @@ EXPECTED_FAILURE = {
     "check_bad_result.jsonl": "enum",
     "check_item_bad_result.jsonl": "enum",
     "check_item_carries_output.jsonl": "additionalProperties",
+    "check_pass_with_failed_item.jsonl": "not",
+    "check_pass_with_unknown_item.jsonl": "not",
     "check_step_number_zero.jsonl": "minimum",
+    "compaction_after_reply_zero.jsonl": "minimum",
+    "compaction_bad_ts.jsonl": "pattern",
+    "compaction_carries_summary.jsonl": "additionalProperties",
+    "compaction_missing_field.jsonl": "required",
+    "compaction_negative_tokens.jsonl": "minimum",
     "context_carries_text.jsonl": "additionalProperties",
     "context_point_missing_tokens.jsonl": "required",
+    "context_session_missing_compactions.jsonl": "required",
     "context_tool_negative_calls.jsonl": "minimum",
     "context_window_zero.jsonl": "minimum",
     "correction_fix_count_negative.jsonl": "minimum",
+    "correction_missing_fault_at.jsonl": "required",
     "correction_missing_fix_count.jsonl": "required",
+    "correction_missing_needed_info_at.jsonl": "required",
     "extra_data_field.jsonl": "additionalProperties",
     "extra_header_field.jsonl": "additionalProperties",
+    "fault_at_missing_session.jsonl": "required",
+    "fault_at_step_zero.jsonl": "minimum",
     "folder_count_negative.jsonl": "minimum",
     "grounding_missing_key.jsonl": "required",
     "harness_dirty_not_boolean.jsonl": "type",
@@ -72,6 +89,7 @@ EXPECTED_FAILURE = {
     "list_incomplete_without_reason.jsonl": "minItems",
     "missing_data_field.jsonl": "required",
     "missing_schema_version.jsonl": "required",
+    "needed_info_at_carries_text.jsonl": "additionalProperties",
     "negative_count.jsonl": "minimum",
     "orchestrator_run_extra_field.jsonl": "additionalProperties",
     "orchestrator_run_incomplete_without_reason.jsonl": "minItems",
@@ -83,6 +101,7 @@ EXPECTED_FAILURE = {
     "peak_context_pct_over_100.jsonl": "maximum",
     "ref_bad_sha256.jsonl": "pattern",
     "ref_carries_contents.jsonl": "additionalProperties",
+    "shell_step_known_without_changes.jsonl": "const",
     "shell_step_reads_recorded.jsonl": "const",
     "shell_step_with_target.jsonl": "type",
     "step_bad_result.jsonl": "enum",
@@ -90,9 +109,12 @@ EXPECTED_FAILURE = {
     "step_carries_command.jsonl": "additionalProperties",
     "step_known_with_reason.jsonl": "maxItems",
     "step_missing_field.jsonl": "required",
+    "step_missing_reply.jsonl": "required",
     "step_number_zero.jsonl": "minimum",
+    "step_reply_zero.jsonl": "minimum",
     "step_unknown_without_reason.jsonl": "minItems",
     "stop_reason_count_not_integer.jsonl": "type",
+    "subagent_step_with_reply.jsonl": "type",
     "tokens_extra_field.jsonl": "additionalProperties",
     "ts_not_utc.jsonl": "pattern",
     "unknown_event.jsonl": "enum",
@@ -166,7 +188,7 @@ def test_times_keep_the_v0_1_form(schema, old_schema):
     assert schema["properties"]["ts"] == {"type": "string", **ref}
     assert {key: schema["$defs"]["utc_time"][key] for key in ("format", "pattern")} == {
         key: old[key] for key in ("format", "pattern")}
-    for name in ("step", "context_point"):
+    for name in ("step", "context_point", "compaction"):
         assert schema["$defs"][name]["properties"]["ts"] == {"type": ["string", "null"], **ref}
 
 
@@ -176,6 +198,7 @@ def test_event_enum_lists_the_v0_1_events_and_the_two_new_ones(schema):
 
 def test_only_the_spec_fields_are_closed_lists(schema):
     complete, shell = ("$defs", "step_list", "allOf", 0), ("$defs", "step", "allOf", 2)
+    no_record, passed = ("$defs", "step", "allOf", 3), ("$defs", "check", "allOf", 0)
     assert set(enum_locations(schema)) == {
         ("properties", "schema_version"),
         ("properties", "event"),
@@ -188,6 +211,8 @@ def test_only_the_spec_fields_are_closed_lists(schema):
         ("$defs", "check_result"),
         (*complete, "then", "properties", "steps", "items", "properties", "fully_known"),
         (*shell, "then", "properties", "reads_recorded"),
+        (*no_record, "then", "properties", "fully_known"),
+        (*passed, "then", "properties", "items", "items", "properties", "result", "not"),
     }
 
 
@@ -322,3 +347,25 @@ def test_valid_context_figures_add_up():
         assert parts == points[-1]["context_tokens"] + points[-1]["output_tokens"]
         checked += 1
     assert checked == 3
+
+
+def test_valid_fixtures_name_replies_that_exist():
+    points, compacted = {}, 0
+    for event in valid_events("hop_run", "orchestrator_run"):
+        for session in (event["data"]["context"] or {"sessions": []})["sessions"]:
+            count = len(session["points"])
+            points[session["session_id"]] = count
+            places = [entry["after_reply"] for entry in session["compactions"]]
+            known = [place for place in places if place is not None]
+            assert known == sorted(known) and all(place <= count for place in known)
+            if places:
+                compacted += 1
+                assert session["other_tokens_estimate"] is None
+                assert event["data"]["compacted"] is True
+    assert compacted == 1
+    corrections = [event["data"] for event in valid_events("correction")]
+    named = [step for data in step_lists() for step in data["steps"]]
+    named += [data[field] for data in corrections for field in PLACES if data[field]]
+    checked = [place for place in named if place["reply"] is not None and place["session_id"] in points]
+    assert checked
+    assert all(place["reply"] <= points[place["session_id"]] for place in checked)

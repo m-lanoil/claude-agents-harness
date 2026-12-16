@@ -52,6 +52,14 @@ def answer(tool_id, ts):
                                                      "content": SECRET}]}}
 
 
+def compaction(ts):
+    """The marker and the summary that Claude Code writes when it compacts the context."""
+    return [{"type": "system", "subtype": "compact_boundary", "isSidechain": False, "timestamp": ts,
+             "compactMetadata": {"trigger": "auto"}},
+            {"type": "user", "isSidechain": False, "isCompactSummary": True, "timestamp": ts,
+             "message": {"role": "user", "content": f"The owner said: wrong, fix it {SECRET}"}}]
+
+
 def approval_rows():
     """Line 3 is an owner answer to a question, in the turn that is ending."""
     return [owner("Start.", at(0)), assistant("Approve the brief?", at(1)),
@@ -181,6 +189,22 @@ def test_notification_inside_the_turn_does_not_hide_an_answer(env):
     env.rows(approval_rows()[:3] + [assistant("Working.", at(3), stop_reason="tool_use"),
                                     notification(at(4)), assistant("Done.", at(5))])
     assert flagged(env.stop()) == [3]
+
+
+def test_compaction_summary_raises_no_flag(env):
+    # One compaction inside the turn and one between two turns, after a question.
+    env.rows([owner("Start.", at(0)), assistant("Working.", at(1), stop_reason="tool_use"), *compaction(at(2)),
+              assistant("Which one?", at(3))])
+    assert env.stop() is None
+    env.rows(approval_rows()[:2] + compaction(at(2)) + [assistant("Noted.", at(3))])
+    assert env.stop() is None
+
+
+def test_answer_after_a_compaction_is_matched_to_the_question_before_it(env):
+    env.rows(approval_rows()[:2] + compaction(at(2)) + [owner("yes", at(3)), assistant("Done.", at(4))])
+    assert flagged(env.stop()) == [5]
+    env.live(event("gate", at(3), "approved"))
+    assert env.stop() is None
 
 
 def test_gate_dated_after_the_last_transcript_line_counts(env):

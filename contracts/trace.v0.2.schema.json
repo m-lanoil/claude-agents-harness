@@ -156,7 +156,7 @@
       "$ref": "#/$defs/count_or_null"
     },
     "context": {
-      "description": "What filled the context of each session read. Null if not available. Measured values are token counts the model API reported for a reply: points, start_tokens and own_output_tokens. Estimated values are not reported by anything: tokens_estimate per tool, and other_tokens_estimate, which is what the estimates leave over. Only the main chain is covered; a subagent has a context of its own.",
+      "description": "What filled the context of each session read, and when it was compacted. Null if not available. Measured values are token counts the model API reported for a reply: points, start_tokens and own_output_tokens. The figures in compactions are those of the transcript's own markers. Estimated values are not reported by anything: tokens_estimate per tool, and other_tokens_estimate, which is what the estimates leave over. Only the main chain is covered; a subagent has a context of its own.",
       "type": ["object", "null"],
       "additionalProperties": false,
       "required": ["sessions"],
@@ -165,13 +165,14 @@
       }
     },
     "context_session": {
-      "description": "One session. The context at its end is the context_tokens plus the output_tokens of the last point. It equals start_tokens + own_output_tokens + every tokens_estimate + other_tokens_estimate.",
+      "description": "One session. The context at its end is the context_tokens plus the output_tokens of the last point. It equals start_tokens + own_output_tokens + every tokens_estimate + other_tokens_estimate, unless the context was compacted: then the parts do not add up to it.",
       "type": "object",
       "additionalProperties": false,
       "required": [
         "session_id",
         "window_tokens",
         "points",
+        "compactions",
         "start_tokens",
         "own_output_tokens",
         "other_tokens_estimate",
@@ -189,6 +190,11 @@
           "type": "array",
           "items": {"$ref": "#/$defs/context_point"}
         },
+        "compactions": {
+          "description": "One entry per compaction of the main chain's context, in order. Empty if there was none.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/compaction"}
+        },
         "start_tokens": {
           "description": "Measured. The context_tokens of the first point: system prompt, tool definitions, rule files and the first prompt.",
           "$ref": "#/$defs/count_or_null"
@@ -198,7 +204,7 @@
           "$ref": "#/$defs/count_or_null"
         },
         "other_tokens_estimate": {
-          "description": "Estimated. The rest: later prompts, reminders, and the error of the other estimates. It is below zero when those are too high, and is written as it is. Null if the context was cut down during the session, or a part is missing.",
+          "description": "Estimated. The rest: later prompts, reminders, and the error of the other estimates. It is below zero when those are too high, and is written as it is. Null if the context was cut down during the session, as by a compaction, or a part is missing.",
           "type": ["integer", "null"]
         },
         "tools": {
@@ -221,6 +227,32 @@
           "$ref": "#/$defs/count_or_null"
         },
         "output_tokens": {"$ref": "#/$defs/count_or_null"}
+      }
+    },
+    "compaction": {
+      "description": "One time Claude Code replaced earlier messages of the context with a summary. The summary's text is never carried.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["after_reply", "ts", "trigger", "tokens_before", "tokens_after"],
+      "properties": {
+        "after_reply": {
+          "description": "The n of the last point before it. Null if there is none.",
+          "type": ["integer", "null"],
+          "minimum": 1
+        },
+        "ts": {"type": ["string", "null"], "$ref": "#/$defs/utc_time"},
+        "trigger": {
+          "description": "What started it, as the marker says, free text such as \"auto\". Null if not known.",
+          "$ref": "#/$defs/text_or_null"
+        },
+        "tokens_before": {
+          "description": "The marker's own figure for the context before it. It can differ from the context_tokens of the last point before it. Null if not known.",
+          "$ref": "#/$defs/count_or_null"
+        },
+        "tokens_after": {
+          "description": "The marker's own figure for the context after it. It can be far below the context_tokens of the next point, which is the size the model really read. Null if not known.",
+          "$ref": "#/$defs/count_or_null"
+        }
       }
     },
     "context_tool": {
@@ -309,6 +341,7 @@
         "n",
         "session_id",
         "tool_use_id",
+        "reply",
         "sidechain",
         "ts",
         "tool",
@@ -325,6 +358,11 @@
         "n": {"description": "Position in the list, from 1.", "type": "integer", "minimum": 1},
         "session_id": {"type": "string", "minLength": 1},
         "tool_use_id": {"type": "string", "minLength": 1},
+        "reply": {
+          "description": "The model reply that made the call: the n of a point in the context of session_id. Null for a subagent's step, or if not known.",
+          "type": ["integer", "null"],
+          "minimum": 1
+        },
         "sidechain": {"description": "True if a subagent made the call.", "type": "boolean"},
         "ts": {"type": ["string", "null"], "$ref": "#/$defs/utc_time"},
         "tool": {"description": "Tool name, free text.", "type": "string", "minLength": 1},
@@ -370,11 +408,22 @@
         {
           "if": {"required": ["tool"], "properties": {"tool": {"const": "Bash"}}},
           "then": {"properties": {"target": {"type": "null"}, "reads_recorded": {"const": false}}}
+        },
+        {
+          "if": {
+            "required": ["tool", "changes"],
+            "properties": {"tool": {"const": "Bash"}, "changes": {"type": "null"}}
+          },
+          "then": {"properties": {"fully_known": {"const": false}}}
+        },
+        {
+          "if": {"required": ["sidechain"], "properties": {"sidechain": {"const": true}}},
+          "then": {"properties": {"reply": {"type": "null"}}}
         }
       ]
     },
     "changes": {
-      "description": "What a shell step changed in the watched folders, from its capture record. Null for other tools, and for a shell step without a record. If the step is not fully known, the lists may be wrong or incomplete.",
+      "description": "What a shell step changed in the watched folders, from its capture record. Null for other tools, and for a shell step without a record, which is never fully known. A command that was refused and never ran has empty lists, not null. If the step is not fully known, the lists may be wrong or incomplete.",
       "type": ["object", "null"],
       "additionalProperties": false,
       "required": ["added", "changed", "deleted", "generated", "uncredited"],
@@ -437,7 +486,10 @@
       "required": ["rule", "result", "reason", "steps", "items"],
       "properties": {
         "rule": {"description": "Free text, such as \"source registration\".", "type": "string", "minLength": 1},
-        "result": {"$ref": "#/$defs/check_result"},
+        "result": {
+          "description": "pass: no item has the result fail or unknown.",
+          "$ref": "#/$defs/check_result"
+        },
         "reason": {"description": "One line. Never command text, search text, tool output or file contents.", "$ref": "#/$defs/text"},
         "steps": {"$ref": "#/$defs/step_numbers"},
         "items": {
@@ -445,7 +497,17 @@
           "type": "array",
           "items": {"$ref": "#/$defs/check_item"}
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {"required": ["result"], "properties": {"result": {"const": "pass"}}},
+          "then": {
+            "properties": {
+              "items": {"items": {"properties": {"result": {"not": {"enum": ["fail", "unknown"]}}}}}
+            }
+          }
+        }
+      ]
     },
     "check_item": {
       "type": "object",
@@ -682,7 +744,9 @@
         "process_errors_fixed",
         "before_ref",
         "after_ref",
-        "cause"
+        "cause",
+        "fault_at",
+        "needed_info_at"
       ],
       "properties": {
         "what_was_wrong": {"$ref": "#/$defs/text"},
@@ -692,7 +756,34 @@
         "process_errors_fixed": {"$ref": "#/$defs/process_errors_fixed"},
         "before_ref": {"$ref": "#/$defs/ref_or_null"},
         "after_ref": {"$ref": "#/$defs/ref_or_null"},
-        "cause": {"$ref": "#/$defs/text_or_null"}
+        "cause": {"$ref": "#/$defs/text_or_null"},
+        "fault_at": {
+          "description": "Where the fault was made. Null if not known.",
+          "$ref": "#/$defs/place_or_null"
+        },
+        "needed_info_at": {
+          "description": "Where the information that would have prevented the fault was. Null if not known, or if no session held it.",
+          "$ref": "#/$defs/place_or_null"
+        }
+      }
+    },
+    "place_or_null": {
+      "description": "A place in a session, by number. Never the text found there.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["session_id", "reply", "step"],
+      "properties": {
+        "session_id": {"type": "string", "minLength": 1},
+        "reply": {
+          "description": "The n of a point in the context of that session. Null if not known.",
+          "type": ["integer", "null"],
+          "minimum": 1
+        },
+        "step": {
+          "description": "The n of a step in the step list that covers that session. Null if not known, or if it was no step.",
+          "type": ["integer", "null"],
+          "minimum": 1
+        }
       }
     },
     "rule_change": {

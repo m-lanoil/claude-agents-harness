@@ -7,6 +7,6 @@ Pinned copies of the trace data contract. Since 2026-12-12 the main copy lives i
 | 0.1 | `trace.v0.1.schema.json` | `fixtures/valid/`, `fixtures/invalid/` |
 | 0.2 | `trace.v0.2.schema.json` | `fixtures/v0.2/valid/`, `fixtures/v0.2/invalid/` |
 
-v0.2 adds the steps of a hop (`hop_steps`), orchestrator sessions (`orchestrator_run`), what filled the context (`context`) and rule checks (`checks`). It replaces `claims_fixed` with three counts. The descriptions in the schema say what each field means.
+v0.2 adds the steps of a hop (`hop_steps`), orchestrator sessions (`orchestrator_run`), what filled the context and when it was compacted (`context`), rule checks (`checks`), and where a fault was made (`fault_at`, `needed_info_at`). It replaces `claims_fixed` with three counts. The descriptions in the schema say what each field means.
 
-To change the contract: change it in `harness-lab` first, with a `schema_version` bump, then copy the new schema file and its fixtures here. Do not edit these files in place.
+To change the contract: change it in `harness-lab` first, with a `schema_version` bump, then copy the new schema file and its fixtures here. Do not edit these files in place. Until a script writes v0.2 events, v0.2 itself changes without a version bump, in both repos at once.

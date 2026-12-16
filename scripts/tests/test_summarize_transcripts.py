@@ -7,6 +7,7 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "summarize_transcripts.py"
 SCHEMA_PATH = Path(__file__).resolve().parents[2] / "contracts" / "trace.v0.1.schema.json"
+NEW_SCHEMA_PATH = SCHEMA_PATH.with_name("trace.v0.2.schema.json")
 ARGV0 = "summarize_transcripts.py"
 SECRET = "SECRET-TEXT-7f3a"
 S1 = "11111111-1111-4111-8111-111111111111"
@@ -400,3 +401,118 @@ def test_read_jsonl_keeps_a_raw_line_separator_inside_a_json_string(tmp_path):
     path = tmp_path / "s.jsonl"
     path.write_text('{"type": "user", "note": "a\u2028b"}\n{"type": "assistant"}\n', encoding="utf-8")
     assert namespace["read_jsonl"](path) == ([{"type": "user", "note": "a\u2028b"}, {"type": "assistant"}], 0)
+
+
+# compactions
+
+@pytest.fixture
+def reader():
+    return runpy.run_path(str(SCRIPT), run_name="summarize_under_test")
+
+
+def marker(ts="2026-12-01T10:10:00.250Z", sidechain=False, **details):
+    """The line Claude Code writes when it compacts the context."""
+    details = {"trigger": "auto", "preTokens": 202730, "postTokens": 13752, "durationMs": 40496, **details}
+    return {"type": "system", "subtype": "compact_boundary", "isMeta": False, "isSidechain": sidechain,
+            "timestamp": ts, "content": SECRET, "compactMetadata": details}
+
+
+def summary():
+    """The user line that follows a marker."""
+    return {"type": "user", "isSidechain": False, "isCompactSummary": True, "timestamp": "2026-12-01T10:10:00.240Z",
+            "message": {"role": "user", "content": SECRET}}
+
+
+def synthetic(message_id):
+    return assistant(message_id, model="<synthetic>", use=usage(0, 0, 0, 0), stop="stop_sequence")
+
+
+def test_compactions_name_the_last_reply_and_its_model(reader):
+    rows = [
+        assistant("msg_a", [{"type": "thinking", "thinking": SECRET}]),
+        assistant("msg_a", [tool_use("toolu_1")]),
+        user(),
+        assistant("msg_b", model="other-model", stop="end_turn"),
+        assistant("msg_side", sidechain=True),
+        synthetic("msg_x"),
+        marker(),
+        {"type": "data-flow-records"},
+        summary(),
+        assistant("msg_c"),
+        marker(ts="2026-12-01T10:20:00Z", trigger="manual", preTokens=900, postTokens=0),
+    ]
+    found = reader["compactions"](rows)
+    assert found == [
+        {"after_reply": 2, "ts": "2026-12-01T10:10:00.250Z", "trigger": "auto", "tokens_before": 202730,
+         "tokens_after": 13752, "model": "other-model"},
+        {"after_reply": 3, "ts": "2026-12-01T10:20:00Z", "trigger": "manual", "tokens_before": 900,
+         "tokens_after": 0, "model": "example-model"},
+    ]
+    assert SECRET not in json.dumps(found)
+
+
+def test_no_compaction_gives_an_empty_list(reader):
+    assert reader["compactions"]([assistant("msg_a"), summary(), marker(sidechain=True)]) == []
+
+
+def test_compaction_before_any_reply_has_no_reply_and_no_model(reader):
+    (found,) = reader["compactions"]([user(), synthetic("msg_x"), marker(), assistant("msg_a")])
+    assert found["after_reply"] is None and found["model"] is None
+    assert found["tokens_before"] == 202730
+
+
+@pytest.mark.parametrize("change, field", [
+    ({"trigger": None}, "trigger"),
+    ({"preTokens": "202730"}, "tokens_before"),
+    ({"preTokens": -1}, "tokens_before"),
+    ({"postTokens": True}, "tokens_after"),
+    ({"ts": "yesterday"}, "ts"),
+    ({"ts": None}, "ts"),
+])
+def test_malformed_marker_values_are_null(reader, change, field):
+    whole = reader["compactions"]([assistant("msg_a"), marker()])[0]
+    (found,) = reader["compactions"]([assistant("msg_a"), marker(**change)])
+    assert found == {**whole, field: None}
+
+
+def test_marker_without_metadata_and_with_an_odd_trigger(reader):
+    bare = {key: value for key, value in marker().items() if key != "compactMetadata"}
+    first, second = reader["compactions"]([bare, marker(trigger=f"/home/someone {SECRET}")])
+    assert (first["trigger"], first["tokens_before"], first["tokens_after"]) == (None, None, None)
+    assert second["trigger"] == "<unrecognised>"
+
+
+def test_main_replies_are_numbered_and_sized(reader):
+    no_usage = assistant("msg_c")
+    del no_usage["message"]["usage"]
+    no_id = assistant("msg_d", use=usage(inp=5, read=0, write=0))
+    del no_id["message"]["id"]
+    rows = [assistant("msg_a"), assistant("msg_a", [tool_use("toolu_1")]), synthetic("msg_x"),
+            assistant("msg_side", sidechain=True), assistant("msg_b", model="/home/x y"), no_usage, no_id, no_id]
+    assert reader["main_replies"](rows) == [
+        {"n": 1, "model": "example-model", "context_tokens": 122},
+        {"n": 2, "model": "<unrecognised>", "context_tokens": 122},
+        {"n": 3, "model": "example-model", "context_tokens": None},
+        {"n": 4, "model": "example-model", "context_tokens": 5},
+        {"n": 5, "model": "example-model", "context_tokens": 5},
+    ]
+
+
+def test_a_compaction_leaves_the_event_at_v0_1(summarise, tmp_path):
+    write(tmp_path, S1, [assistant("msg_a"), marker(), summary(), assistant("msg_b"), cost_state()])
+    _, event, err = summarise(S1)
+    assert event["schema_version"] == "0.1"
+    assert event["data"]["compacted"] is None and "compacted is null" in err
+    assert event["data"]["turns"] == 1 and event["data"]["assistant_messages"] == 2
+
+
+def test_compactions_fit_contract_v0_2(reader):
+    validators = pytest.importorskip("jsonschema.validators")
+    schema = json.loads(NEW_SCHEMA_PATH.read_text(encoding="utf-8"))
+    validator = validators.Draft202012Validator({"$defs": schema["$defs"], "$ref": "#/$defs/compaction"})
+    rows = [marker(ts=None, trigger=None, preTokens=None, postTokens=None), assistant("msg_a"), marker()]
+    found = reader["compactions"](rows)
+    assert len(found) == 2
+    for compaction in found:
+        del compaction["model"]
+        assert [error.message for error in validator.iter_errors(compaction)] == []

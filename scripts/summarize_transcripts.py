@@ -34,7 +34,7 @@ Counting rules (the transcript format is undocumented; these follow the lines se
   assistant message (usage from its first line), as a percentage of --context-window;
   null without it (transcripts carry no context window size).
 - stop_reasons: count of distinct main-chain messages per message.stop_reason.
-- compacted: always null. No compaction marker is read from transcripts.
+- compacted: always null in this event. compactions() below reads the markers, for other scripts.
 - ts: --ts if given, else the latest line timestamp read.
 - event_id: a UUID derived from task id, hop and session ids, so a rerun gives the same id.
 Model names, versions, effort and stop reasons that do not look like short identifiers
@@ -59,6 +59,9 @@ TOKEN_KEYS = {
     "cache_creation": "cacheCreationInputTokens",
 }
 CONTEXT_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+# The model name of assistant lines that Claude Code writes itself, such as an API error.
+SYNTHETIC_MODEL = "<synthetic>"
+COMPACTION_SUBTYPE = "compact_boundary"
 LINE_END = re.compile(r"\r\n|\r|\n")
 
 
@@ -255,6 +258,63 @@ def model_tokens(model_usage):
             if is_count(value):
                 counts[name] = (counts[name] or 0) + value
     return result
+
+
+def main_replies(rows):
+    """[{n, model, context_tokens}] of a session's main-chain model replies, in order, n from 1.
+
+    Lines with the same message.id are one reply; a line without one is a reply of its own.
+    Assistant lines that Claude Code wrote itself are no model replies and are left out.
+    context_tokens is input + cache read + cache creation of the reply's first line; null if
+    that line reports no usage."""
+    replies, seen = [], set()
+    for line in rows:
+        message = line.get("message")
+        if line.get("type") != "assistant" or line.get("isSidechain") is True or not isinstance(message, dict):
+            continue
+        model, message_id = message.get("model"), message.get("id")
+        if model == SYNTHETIC_MODEL or (isinstance(message_id, str) and message_id in seen):
+            continue
+        if isinstance(message_id, str):
+            seen.add(message_id)
+        usage = message.get("usage")
+        known = isinstance(usage, dict) and is_count(usage.get("input_tokens"))
+        replies.append({
+            "n": len(replies) + 1,
+            "model": identifier(model) if isinstance(model, str) else None,
+            "context_tokens": sum(usage[k] for k in CONTEXT_KEYS if is_count(usage.get(k))) if known else None,
+        })
+    return replies
+
+
+def compactions(rows):
+    """The compactions of a session's main chain, in order, from its transcript rows.
+
+    Each is {after_reply, ts, trigger, tokens_before, tokens_after, model}: the fields of a
+    compaction in trace contract v0.2, plus the model of the last reply before it, which the
+    contract does not have. after_reply is that reply's n in main_replies(). The token figures
+    are the marker's own. A value that is missing or malformed is null. No text is read."""
+    found = []
+    for index, line in enumerate(rows):
+        if (line.get("type") != "system" or line.get("subtype") != COMPACTION_SUBTYPE
+                or line.get("isSidechain") is True):
+            continue
+        details = line.get("compactMetadata")
+        details = details if isinstance(details, dict) else {}
+        before = main_replies(rows[:index])
+        last = before[-1] if before else {"n": None, "model": None}
+        ts, trigger = line.get("timestamp"), details.get("trigger")
+        tokens = [value if is_count(value) and value >= 0 else None
+                  for value in (details.get("preTokens"), details.get("postTokens"))]
+        found.append({
+            "after_reply": last["n"],
+            "ts": ts if isinstance(ts, str) and UTC_TS.fullmatch(ts) else None,
+            "trigger": identifier(trigger) if isinstance(trigger, str) else None,
+            "tokens_before": tokens[0],
+            "tokens_after": tokens[1],
+            "model": last["model"],
+        })
+    return found
 
 
 def empty_data(session_ids, missing):

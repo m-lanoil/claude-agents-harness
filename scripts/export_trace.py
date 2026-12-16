@@ -33,8 +33,9 @@ which are written as \\u escapes so that str.splitlines does not split a line th
 
 Cross-check (--orchestrator-session, repeatable; the owner confirms the sessions, e.g. from
 --list-candidates): in each orchestrator transcript, an owner prompt is a main-chain "user"
-line that is neither a tool result nor isMeta, and whose origin.kind is "human" (a line without
-one counts unless its text starts with NOTIFICATION_TAG). A prompt that follows an assistant
+line that is neither a tool result nor isMeta nor isCompactSummary (the summary Claude Code inserts
+after a compaction), and whose origin.kind is "human" (a line without one counts unless its text
+starts with NOTIFICATION_TAG). A prompt that follows an assistant
 turn whose last text block ends with "?" needs a gate event; any other prompt that contains a
 word of CORRECTION_KEYWORDS needs a correction event, or a gate whose decision is revised or
 rejected. An owner answer is a main-chain "user" line with a tool_result for a main-chain
@@ -295,6 +296,8 @@ def prompt_text(line):
     """The text of a main-chain prompt, whoever sent it ("" if it has none), or None if the
     line is not one."""
     if line.get("type") != "user" or not main_chain(line) or line.get("isMeta") is True:
+        return None
+    if line.get("isCompactSummary") is True:
         return None
     message = line.get("message")
     if not isinstance(message, dict):

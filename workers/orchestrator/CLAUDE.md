@@ -78,6 +78,10 @@ For every routed task, record trace events in `output/intermediate_outputs/<topi
 - `trace_event.py`: `task_opened` at the first brief, from the owner's end goal, consumer and baseline answers; `gate` at each owner answer to an orchestrator question (approval, revision, rejection, choice or confirmation), typed or through the question dialog; `correction` when a deliverable is corrected; `rule_change` when a rule file changes; `outcome --track-record logs/TRACK_RECORD.md --line <N>` right after adding an approved row.
 - `hop_close.py` at each hop close, after acceptance. Manual hops: run `--list-candidates` for the hop's window, confirm the sessions with the owner, then pass them with `--session-id`.
 
+## Session Size and Caught Claims
+- **New session**: at each hop close, and before suggesting a new session, run `python3 scripts/context_size.py`. A suggestion gives the measured size, the smallest known automatic compaction of the same model (an observation, not a limit), any signs of context pressure, and the reason. If the script gives no size, say so and do not estimate one. Record the owner's answer as a `gate` ("session change").
+- **Caught claims**: when the owner or you catch an unsupported claim, whatever its cause, record a `correction` and add a row to `logs/caught_hallucinations.md` (format: `logs/CAUGHT_HALLUCINATIONS_TEMPLATE.md`). Answer: was the needed information in the context; was it compacted, or how far back was it; does a fresh session with the same information get it right (ask the owner before this test). Put the verdict on context in `cause`: likely, possible or ruled out. Only "likely" counts as a context-pressure sign under the root `CLAUDE.md` rule.
+
 ## Worker-Building Loop
 See `workers/orchestrator/WORKER_BUILDING_LOOP.md`. Read and run through it in order when creating or extending a worker.
 

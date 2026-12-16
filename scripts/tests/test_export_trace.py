@@ -900,3 +900,49 @@ def test_leftover_check_sees_a_name_right_after_a_line_separator(et, run, env, m
     code, _, err = run()
     assert code == 2 and "leftover: events.jsonl line 1" in err
     assert not env.bundle.exists()
+
+
+# ---------------------------------------------------------------------------
+# Compaction (2026-12-16)
+# ---------------------------------------------------------------------------
+
+def compaction(ts, summary):
+    """The three lines Claude Code writes at a compaction: the marker, a line of another type,
+    and the summary as a user line without origin or isMeta."""
+    return [{"type": "system", "subtype": "compact_boundary", "isSidechain": False, "timestamp": ts,
+             "compactMetadata": {"trigger": "auto", "preTokens": 202730, "postTokens": 13752}},
+            {"type": "data-flow-records"},
+            user(summary, ts, isCompactSummary=True)]
+
+
+def test_compaction_summary_is_never_a_prompt(et):
+    assert et.prompt_text(user("wrong", None, isCompactSummary=True)) is None
+    assert et.owner_prompt_text(user("wrong", None, isCompactSummary=True)) is None
+    assert et.prompt_text(user("wrong", None, isCompactSummary=False)) == "wrong"
+
+
+@pytest.mark.parametrize("gate_ts, flagged", [
+    ("2026-12-09T10:05:30Z", []),
+    (None, [{"id": f"{S1}:6", "check": "gate", "ts": "2026-12-09T10:05:00Z"}]),
+])
+def test_answer_after_a_compaction_is_matched_to_the_question_before_it(run, env, gate_ts, flagged):
+    env.write([env.rule_change("2026-12-09T09:00:00Z")] + ([env.gate(gate_ts)] if gate_ts else []))
+    orchestrator_transcript(env, rows=[
+        user(f"Start {SECRET}.", "2026-12-09T10:00:00.000Z"),
+        assistant("Shall I proceed?", "2026-12-09T10:01:00.000Z"),
+        *compaction("2026-12-09T10:03:00.000Z", f"The owner said: that is wrong, fix it {SECRET}"),
+        user("yes", "2026-12-09T10:05:00.000Z", origin={"kind": "human"}),
+        assistant("Ok.", "2026-12-09T10:06:00.000Z"),
+    ])
+    code, out, err = run("--orchestrator-session", S1)
+    assert code == 0, err
+    assert env.manifest()["cross_check"]["open_flags"] == flagged
+    assert SECRET not in out + err + env.bundle_text()
+
+
+def test_dialog_answer_after_a_compaction_is_matched_to_its_question(et):
+    rows = [tool_use("toolu_q1", "AskUserQuestion", "2026-12-09T10:01:00.000Z"),
+            *compaction("2026-12-09T10:03:00.000Z", "no, wrong"),
+            dialog_answer("toolu_q1", "2026-12-09T10:05:00.000Z")]
+    prompts, _ = et.owner_prompts(list(enumerate(rows, start=1)))
+    assert [(p["line"], p["after_question"]) for p in prompts] == [(5, True)]
