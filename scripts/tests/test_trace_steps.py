@@ -1,0 +1,665 @@
+"""Tests for scripts/trace_steps.py: the step list, the context, the self-check and the command line.
+
+Transcripts and capture records are made up. Every run of Env.build and Env.call checks that the
+marker text, which stands in every command, query, pattern, result and prompt, is in no output."""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPT_DIR = Path(__file__).resolve().parent.parent
+SCHEMA_PATH = SCRIPT_DIR.parent / "contracts" / "trace.v0.2.schema.json"
+SECRET = "SECRET-TEXT-8d21"
+S1 = "11111111-1111-4111-8111-111111111111"
+S2 = "22222222-2222-4222-8222-222222222222"
+S3 = "33333333-3333-4333-8333-333333333333"
+DOCS = "mcp__docs_fetcher__"
+EMPTY = {"added": [], "changed": [], "deleted": [], "generated": [], "uncredited": []}
+SHA = "a" * 64
+
+
+def copied(value):
+    return json.loads(json.dumps(value))
+
+
+# ---------------------------------------------------------------------------
+# Transcript lines and capture records
+# ---------------------------------------------------------------------------
+
+def at(second):
+    return f"2026-12-01T10:{second // 60:02d}:{second % 60:02d}.000Z"
+
+
+def use(call_id, name="Read", **given):
+    return {"type": "tool_use", "id": call_id, "name": name, "input": given}
+
+
+def reply(message_id, *calls, context=1000, output=10, second=0, **extra):
+    return {"type": "assistant", "isSidechain": False, "timestamp": at(second), "cwd": "/nowhere",
+            "message": {"id": message_id, "model": "model-a", "content": list(calls) or [{"type": "text", "text": SECRET}],
+                        "usage": {"input_tokens": 0, "cache_read_input_tokens": context,
+                                  "cache_creation_input_tokens": 0, "output_tokens": output}}, **extra}
+
+
+def result(call_id, content=SECRET, error=None, second=1, **extra):
+    block = {"type": "tool_result", "tool_use_id": call_id, "content": content}
+    if error is not None:
+        block["is_error"] = error
+    return {"type": "user", "isSidechain": False, "timestamp": at(second),
+            "message": {"role": "user", "content": [block]}, "permissionDecision": {"decision": "accept"}, **extra}
+
+
+def refused(call_id, kind=None, decision="reject"):
+    extra = {} if kind is None else {"toolDenialKind": kind}
+    return result(call_id, error=True, **{**extra, "permissionDecision": {"decision": decision}})
+
+
+def prompt(length=len(SECRET)):
+    return {"type": "user", "isSidechain": False, "timestamp": at(0),
+            "message": {"role": "user", "content": (SECRET * length)[:length]}}
+
+
+def compaction(second=30):
+    return {"type": "system", "subtype": "compact_boundary", "isSidechain": False, "timestamp": at(second),
+            "content": SECRET, "compactMetadata": {"trigger": "auto", "preTokens": 5000, "postTokens": 100}}
+
+
+def side(*rows):
+    return [{**row, "isSidechain": True, "agentId": "a1"} for row in rows]
+
+
+def record(call_id, **fields):
+    return {"tool_use_id": call_id, "session_id": S1, "agent_id": None, "result": "succeeded", "capture": "complete",
+            "errors": [], "overlaps": [], **copied(EMPTY), "outside_sandbox": False,
+            "watched_folders": ["workers/developer", "output", "lab"], **fields}
+
+
+def changed_file(path="output/a.txt"):
+    return {"path": path, "type": "file", "size": 3, "sha256": SHA}
+
+
+class Env:
+    def __init__(self, tmp_path, ts):
+        self.ts = ts
+        self.tmp = tmp_path
+        self.repo = tmp_path / "repo"
+        self.lab = tmp_path / "lab"
+        self.transcripts = tmp_path / "projects" / "-one"
+        for folder in (self.repo / "logs" / "steps", self.repo / "output", self.lab, self.transcripts):
+            folder.mkdir(parents=True)
+
+    @staticmethod
+    def write(path, rows):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join((row if isinstance(row, str) else json.dumps(row)) + "\n" for row in rows), encoding="utf-8")
+        return path
+
+    def transcript(self, *rows, session=S1):
+        return self.write(self.transcripts / f"{session}.jsonl", rows)
+
+    def subagent(self, *rows, name="a1", tool_use_id=None, session=S1):
+        path = self.write(self.transcripts / session / "subagents" / f"agent-{name}.jsonl", side(*rows))
+        meta = {"agentType": "x"} if tool_use_id is None else {"agentType": "x", "toolUseId": tool_use_id}
+        path.with_name(f"agent-{name}.meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        return path
+
+    def records(self, *records, session=S1):
+        self.write(self.repo / "logs" / "steps" / f"{session}.jsonl", records)
+
+    def build(self, *sessions, **options):
+        run = self.ts.build(list(sessions or [S1]), [self.transcripts], self.repo, **options)
+        assert SECRET not in json.dumps([run.step_list, run.context])
+        assert SECRET not in "\n".join(self.ts.summary_lines(run.step_list, run.context))
+        assert self.ts.self_check(run.step_list, run.context) == []
+        return run
+
+    def step(self, *rows, **options):
+        """The only step of a one-session transcript."""
+        self.transcript(*rows)
+        (step,) = self.build(**options).step_list["steps"]
+        return step
+
+    def call(self, *args):
+        done = subprocess.run([sys.executable, str(SCRIPT_DIR / "trace_steps.py"), "--repo-root", str(self.repo), *args],
+                              capture_output=True, text=True, cwd=self.tmp, timeout=60)
+        assert SECRET not in done.stdout + done.stderr
+        assert "Traceback" not in done.stderr
+        return done
+
+
+@pytest.fixture
+def ts(monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPT_DIR))
+    import trace_steps
+
+    return trace_steps
+
+
+@pytest.fixture
+def env(tmp_path, ts):
+    return Env(tmp_path, ts)
+
+
+# ---------------------------------------------------------------------------
+# Which steps there are
+# ---------------------------------------------------------------------------
+
+def test_one_step_per_call_in_session_then_time_order(env):
+    env.transcript(
+        reply("m1", use("t1"), second=0), reply("m1", use("t1"), second=0), result("t1", second=1),
+        reply("m1", use("t2", "Agent", prompt=SECRET), second=2),
+        {"type": "api-request-blob", "message": {"content": [use("blob")]}},
+        {"type": "user", "message": {"content": [use("not_a_call")]}},
+        result("t2", second=9), reply("m2", use("t5"), second=10), result("t5", second=11))
+    env.subagent(reply("s1", use("t3"), second=4), result("t3", second=5), reply("s2", use("t4"), second=6),
+                 result("t4", second=7), tool_use_id="t2")
+    env.transcript(reply("m1", use("t0"), second=0), result("t0"), session=S2)
+    steps = env.build(S2, S1).step_list["steps"]
+    assert [(s["n"], s["session_id"], s["tool_use_id"], s["sidechain"], s["reply"]) for s in steps] == [
+        (1, S2, "t0", False, 1), (2, S1, "t1", False, 1), (3, S1, "t2", False, 1),
+        (4, S1, "t3", True, None), (5, S1, "t4", True, None), (6, S1, "t5", False, 2)]
+
+
+def test_a_call_without_a_time_stays_behind_the_one_before_it(env):
+    env.transcript(reply("m1", use("t1"), second=5), reply("m2", use("t2"), timestamp="yesterday"),
+                   reply("m3", use("t3"), second=6))
+    steps = env.build().step_list["steps"]
+    assert [(s["tool_use_id"], s["ts"]) for s in steps] == [("t1", at(5)), ("t2", None), ("t3", at(6))]
+
+
+def test_a_reply_written_by_claude_code_itself_has_no_number(env):
+    line = reply("m1", use("t1"))
+    line["message"]["model"] = "<synthetic>"
+    assert env.step(line, result("t1"))["reply"] is None
+
+
+def test_an_odd_tool_name_is_masked(env):
+    step = env.step(reply("m1", use("t1", f"no such tool {SECRET}")), result("t1", error=True))
+    assert step["tool"] == "<unrecognised>" and step["unknown_reasons"] == ["unlisted_tool"]
+
+
+# ---------------------------------------------------------------------------
+# Results
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("rows, expected", [
+    ([result("t1")], "succeeded"),
+    ([result("t1", error=False)], "succeeded"),
+    ([result("t1", error=True)], "failed"),
+    ([refused("t1", "permission-rule")], "refused"),
+    ([refused("t1")], "refused"),
+    ([refused("t1", "user-rejected", decision=None)], "refused"),
+    ([], "unknown"),
+    ([{**result("t1"), "type": "api-request-blob"}], "unknown"),
+])
+def test_results(env, rows, expected):
+    assert env.step(reply("m1", use("t1", "Read", file_path="/x")), *rows)["result"] == expected
+
+
+@pytest.mark.parametrize("content, tool, expected", [
+    (json.dumps({"error": SECRET}), DOCS + "fetch_url", "failed"),
+    ([{"type": "text", "text": json.dumps({"error": SECRET})}], DOCS + "fetch_url", "failed"),
+    (json.dumps({"url": "https://example.org", "content": "error"}), DOCS + "fetch_url", "succeeded"),
+    (json.dumps(["error"]), DOCS + "fetch_url", "succeeded"),
+    (json.dumps({"error": SECRET}), "Read", "succeeded"),
+])
+def test_an_error_of_docs_fetcher_is_a_failure(env, content, tool, expected):
+    assert env.step(reply("m1", use("t1", tool)), result("t1", content))["result"] == expected
+
+
+# ---------------------------------------------------------------------------
+# Targets
+# ---------------------------------------------------------------------------
+
+def test_paths_are_relative_or_redacted(env):
+    (env.repo / "a").mkdir()
+    (env.tmp / "link").symlink_to(env.repo)
+    env.records(record("b1"))
+    env.transcript(
+        reply("m1", use("b1", "Bash", command=SECRET), use("t1", "Read", file_path=str(env.repo / "a" / "x.md")),
+              use("t2", "Edit", file_path=str(env.tmp / "link" / "new" / "x.md"), old_string=SECRET, new_string=SECRET),
+              use("t3", "Write", file_path=str(env.lab / "x.md"), content=SECRET),
+              use("t4", "Read", file_path=str(env.repo / ".." / "other" / SECRET)),
+              use("t5", "Grep", pattern=SECRET, path="a"), use("t6", "Glob", pattern=SECRET),
+              use("t7", "NotebookEdit", notebook_path=str(env.repo / "n.ipynb"), new_source=SECRET),
+              use("t8", "Grep", pattern=SECRET, path=str(env.lab)), use("t9", "Read", file_path="\0" + SECRET),
+              cwd=str(env.repo)),
+        *[result(call_id) for call_id in ("b1", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9")])
+    steps = env.build(watched={"lab": env.lab}).step_list["steps"]
+    assert [s["target"] for s in steps] == [None, "a/x.md", "new/x.md", "lab/x.md", "<redacted-path>", "a", None,
+                                            "n.ipynb", "lab", "<redacted-path>"]
+
+
+def test_a_folder_that_no_record_names_is_redacted(env):
+    rows = [reply("m1", use("t1", "Read", file_path=str(env.lab / "x.md"))), result("t1")]
+    assert env.step(*rows, watched={"lab": env.lab})["target"] == "<redacted-path>"
+
+
+def test_the_repo_is_recognised_in_another_letter_case(env):
+    other = Path(str(env.repo).replace("repo", "REPO"))
+    if not other.is_dir():
+        pytest.skip("the file system tells letter case apart")
+    assert env.step(reply("m1", use("t1", "Read", file_path=str(other / "x.md"))), result("t1"))["target"] == "x.md"
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("https://example.org/a/b", "https://example.org/a/b"),
+    (f"https://{SECRET}:{SECRET}@example.org:8080/a?q={SECRET}#{SECRET}", "https://example.org:8080/a?<redacted-query>"),
+    (f"file:///{SECRET}", "<redacted-url>"),
+    (SECRET, "<redacted-url>"),
+    (f"https://[{SECRET}", "<redacted-url>"),
+])
+def test_urls_are_cleaned(env, url, expected):
+    step = env.step(reply("m1", use("t1", "WebFetch", url=url, prompt=SECRET)), result("t1"))
+    assert step["target"] == expected
+
+
+def test_the_url_of_a_library_fetch_comes_from_its_result(env):
+    answer = json.dumps({"url": "https://example.org/lib/page", "query": SECRET, "snippets": [SECRET]})
+    rows = [reply("m1", use("t1", DOCS + "search_docs", library="lib", query=SECRET))]
+    assert env.step(*rows, result("t1", answer))["target"] == "https://example.org/lib/page"
+    assert env.step(*rows, result("t1", "not JSON"))["target"] is None
+
+
+# ---------------------------------------------------------------------------
+# What is known about changes
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("tool, rows, reasons", [
+    ("Read", [], []),
+    ("Write", [result("t1")], []),
+    ("Write", [result("t1", error=True)], []),
+    ("Write", [], ["no_result"]),
+    ("Edit", [], ["no_result"]),
+    ("NotebookEdit", [], ["no_result"]),
+    (DOCS + "add_library", [], ["no_result"]),
+    (DOCS + "add_library", [result("t1", "{}")], []),
+    ("Skill", [result("t1")], ["unlisted_tool"]),
+    ("mcp__other__tool", [result("t1")], ["unlisted_tool"]),
+])
+def test_other_tools_are_known_only_from_the_table(env, tool, rows, reasons):
+    step = env.step(reply("m1", use("t1", tool)), *rows)
+    assert (step["unknown_reasons"], step["fully_known"]) == (reasons, not reasons)
+    assert step["changes"] is None and step["outside_sandbox"] is None and step["reads_recorded"] is True
+
+
+BASH = reply("m1", use("t1", "Bash", command=SECRET, description=SECRET))
+
+
+def test_a_shell_step_takes_its_changes_from_the_record(env):
+    counts = {"path": "output/.git", "added": 1, "changed": 2, "deleted": 0}
+    env.records(record("t1", added=[changed_file()], changed=[{**changed_file("lab/l"), "type": "link", "sha256": None}],
+                       deleted=[{"path": "output/b"}], generated=[counts], uncredited=[counts], outside_sandbox=True))
+    step = env.step(BASH, result("t1"))
+    assert step["changes"] == {"added": [{"path": "output/a.txt", "sha256": SHA}],
+                               "changed": [{"path": "lab/l", "sha256": None}], "deleted": ["output/b"],
+                               "generated": [counts], "uncredited": [counts]}
+    assert (step["target"], step["reads_recorded"], step["outside_sandbox"]) == (None, False, True)
+    assert step["fully_known"] is True
+
+
+FAULTY = [
+    ([], ["no_record"]),
+    ([record("t1"), record("t1")], ["several_records"]),
+    ([record("t1", capture="failed", errors=[{"code": "left_process"}, {"code": "unreadable", "path": "x"}])],
+     ["left_process", "unreadable"]),
+    ([record("t1", capture="failed")], ["capture_failed"]),
+    ([record("t1", capture="failed", errors=[{"code": f"odd {SECRET}"}])], ["capture_failed"]),
+    ([record("t1", overlaps=[{"tool_use_id": "x"}])], ["overlapping"]),
+]
+
+
+@pytest.mark.parametrize("records, reasons", FAULTY)
+def test_a_shell_step_without_a_faultless_record_is_not_known(env, records, reasons):
+    env.records(*records)
+    step = env.step(BASH, result("t1"))
+    assert step["unknown_reasons"] == reasons and step["fully_known"] is False
+    assert (step["changes"] is None) == (not records)
+
+
+def test_the_reasons_agree_with_the_coverage_check_of_the_hook(ts):
+    import capture_steps
+
+    for records in [found for found, _ in FAULTY] + [[record("t1")]]:
+        assert bool(ts.record_reasons(records)) == bool(capture_steps.problems(records))
+
+
+def test_a_malformed_record_is_not_known(env):
+    env.records(record("t1", added=[{"name": "x"}]))
+    step = env.step(BASH, result("t1"))
+    assert step["changes"] is None and step["unknown_reasons"] == ["malformed_record"]
+
+
+@pytest.mark.parametrize("line, records, reasons, changes", [
+    (refused("t1", "permission-rule"), [], [], EMPTY),
+    (refused("t1", "automode-blocked"), [record("t1", result="unknown", capture="failed", errors=[{"code": "not_closed"}])],
+     [], EMPTY),
+    (result("t1", error=True), [record("t1", result="refused", watched_folders=None)], [], EMPTY),
+    (refused("t1", "user-rejected"), [], ["no_record"], None),
+    (refused("t1", "user-rejected"), [record("t1", result="unknown")], [], EMPTY),
+    (refused("t1", "user-rejected"), [record("t1", result="unknown", capture="failed", errors=[{"code": "not_closed"}])],
+     ["not_closed"], EMPTY),
+    (refused("t1", "permission-rule"), [record("t1", added=[changed_file()])], ["refused_with_changes"],
+     {**EMPTY, "added": [{"path": "output/a.txt", "sha256": SHA}]}),
+])
+def test_refused_commands(env, line, records, reasons, changes):
+    env.records(*records)
+    step = env.step(BASH, line)
+    assert (step["result"], step["unknown_reasons"], step["changes"]) == ("refused", reasons, changes)
+
+
+# ---------------------------------------------------------------------------
+# Whether the list is complete
+# ---------------------------------------------------------------------------
+
+READ = [reply("m1", use("t1")), result("t1")]
+
+
+def test_a_complete_list(env):
+    env.transcript(*READ)
+    found = env.build().step_list
+    assert found["complete"] is True and found["incomplete_reasons"] == [] and found["step_count"] == 1
+
+
+def test_a_missing_transcript(env):
+    env.transcript(*READ)
+    run = env.build(S3, S1)
+    assert run.step_list["incomplete_reasons"] == ["missing_transcript"]
+    assert run.step_list["session_ids"] == [S3, S1] and run.step_list["missing_session_ids"] == [S3]
+    assert [session["session_id"] for session in run.context["sessions"]] == [S1]
+    assert env.build(S3).context is None
+
+
+@pytest.mark.parametrize("rows, reasons", [
+    ([*READ, "{broken " + SECRET], ["unreadable_line"]),
+    ([], ["unreadable_transcript"]),
+    ([*READ, reply("m2", {"type": "tool_use", "name": "Read", "input": {}})], ["malformed_call"]),
+    ([*READ, reply("m2", use("t2", "Skill"))], ["step_not_fully_known"]),
+])
+def test_other_causes_in_the_main_transcript(env, rows, reasons):
+    env.transcript(*rows)
+    found = env.build().step_list
+    assert found["complete"] is False and found["incomplete_reasons"] == reasons
+
+
+def test_an_undecodable_transcript(env):
+    env.transcript().write_bytes(b"\xff\xfe" + SECRET.encode("utf-8"))
+    assert env.build().step_list["incomplete_reasons"] == ["unreadable_transcript"]
+
+
+def test_an_unreadable_line_of_a_subagent(env):
+    env.transcript(*READ)
+    env.subagent(*READ).write_text("[1]\n" + json.dumps(reply("s1", isSidechain=True)) + "\n", encoding="utf-8")
+    assert env.build().step_list["incomplete_reasons"] == ["unreadable_line"]
+
+
+@pytest.mark.parametrize("line, extra, subagent, reasons", [
+    (result("t1"), {}, {"tool_use_id": "t1"}, []),
+    (result("t1", toolUseResult={"agentId": "a1"}), {}, {}, []),
+    (result("t1"), {}, {}, ["missing_subagent_transcript"]),
+    (result("t1", toolUseResult={"agentId": "a2"}), {}, {}, ["missing_subagent_transcript"]),
+    (result("t1"), {}, None, ["missing_subagent_transcript"]),
+    (refused("t1", "permission-rule"), {}, None, []),
+    (result("t1"), {"isolation": "worktree"}, {"tool_use_id": "t1"}, ["step_not_fully_known"]),
+])
+def test_an_agent_call_needs_its_transcript(env, line, extra, subagent, reasons):
+    env.transcript(reply("m1", use("t1", "Agent", prompt=SECRET, **extra)), line)
+    if subagent is not None:
+        env.subagent(reply("s1", use("t2")), result("t2"), **subagent)
+    assert env.build().step_list["incomplete_reasons"] == reasons
+
+
+def test_a_skill_that_ran_as_a_subagent_needs_its_transcript(env):
+    env.transcript(reply("m1", use("t1", "Skill", skill="x")), result("t1", toolUseResult={"agentId": "gone"}))
+    assert env.build().step_list["incomplete_reasons"] == ["step_not_fully_known", "missing_subagent_transcript"]
+
+
+def test_capture_records_that_do_not_fit(env):
+    env.transcript(*READ)
+    env.records(record("other"))
+    assert env.build().step_list["incomplete_reasons"] == ["record_without_call"]
+    env.records("{broken")
+    assert env.build().step_list["incomplete_reasons"] == ["unreadable_records"]
+
+
+def test_copies_of_a_transcript(env, ts):
+    first = env.transcript(*READ)
+    second = env.write(env.tmp / "projects" / "-two" / first.name, READ)
+    folders = [first.parent, second.parent]
+    assert ts.build([S1], folders, env.repo).step_list["complete"] is True
+    env.write(second, [*READ, reply("m2", use("t2")), result("t2")])
+    os.utime(first, ns=(10**18, 10**18))
+    found = ts.build([S1], folders, env.repo).step_list
+    assert found["step_count"] == 2 and found["incomplete_reasons"] == ["copies_differ"]
+
+
+OLD = record("t2")
+del OLD["watched_folders"]
+
+
+@pytest.mark.parametrize("second, expected", [
+    (record("t2", watched_folders=["output", "x", "workers/developer"]), ["workers/developer", "output"]),
+    (record("t2", result="refused", watched_folders=None), ["workers/developer", "output", "lab"]),
+    (OLD, None),
+])
+def test_watched_folders_are_those_of_every_captured_command(env, second, expected):
+    env.records(record("t1"), second)
+    env.transcript(BASH, result("t1"), reply("m2", use("t2", "Bash", command=SECRET)), result("t2"))
+    assert env.build().step_list["watched_folders"] == expected
+
+
+def test_no_capture_gives_no_watched_folders(env):
+    env.transcript(*READ)
+    assert env.build().step_list["watched_folders"] is None
+
+
+# ---------------------------------------------------------------------------
+# Context
+# ---------------------------------------------------------------------------
+
+def context_of(env, *rows, **options):
+    env.transcript(*rows)
+    run = env.build(**options)
+    (session,) = run.context["sessions"]
+    return session, {step["tool_use_id"]: step["context_tokens_estimate"] for step in run.step_list["steps"]}
+
+
+def test_growth_is_split_by_length_and_prompts_go_to_other(env):
+    session, tokens = context_of(
+        env, prompt(), reply("m1", use("t1"), use("t2", "mcp__docs_fetcher__fetch_url"), context=1000, output=50),
+        result("t1", "x" * 100), result("t2", "x" * 300), prompt(100),
+        reply("m2", context=1550, output=20, second=5), window_tokens=200000)
+    assert tokens == {"t1": 100, "t2": 300}
+    assert session == {
+        "session_id": S1, "window_tokens": 200000,
+        "points": [{"n": 1, "ts": at(0), "context_tokens": 1000, "output_tokens": 50},
+                   {"n": 2, "ts": at(5), "context_tokens": 1550, "output_tokens": 20}],
+        "compactions": [], "start_tokens": 1000, "own_output_tokens": 70, "other_tokens_estimate": 100,
+        "tools": [{"tool": "Read", "mcp_server": None, "calls": 1, "tokens_estimate": 100},
+                  {"tool": "mcp__docs_fetcher__fetch_url", "mcp_server": "docs_fetcher", "calls": 1,
+                   "tokens_estimate": 300}]}
+
+
+# A gap with 200 characters and 100 tokens: two characters per token.
+MEASURED = [reply("m1", use("t1"), context=1000, output=0), result("t1", "x" * 200),
+            reply("m2", use("t2"), use("t3"), context=1100, output=0)]
+IMAGE = [{"type": "image", "source": {"data": SECRET}}]
+
+
+def test_a_result_after_the_last_reply_is_estimated_from_its_length(env):
+    session, tokens = context_of(env, *MEASURED, result("t2", "x" * 50))
+    assert tokens == {"t1": 100, "t2": 25, "t3": None}
+    assert session["other_tokens_estimate"] == -25
+
+
+def test_a_result_before_a_compaction_is_estimated_from_its_length(env):
+    session, tokens = context_of(env, *MEASURED, result("t2", "x" * 50), result("t3", "x" * 10), compaction(),
+                                 reply("m3", context=400, output=0))
+    assert tokens == {"t1": 100, "t2": 25, "t3": 5}
+    assert session["other_tokens_estimate"] is None
+    assert session["compactions"] == [{"after_reply": 2, "ts": at(30), "trigger": "auto", "tokens_before": 5000,
+                                       "tokens_after": 100}]
+
+
+@pytest.mark.parametrize("image", [IMAGE, [*IMAGE, {"type": "text", "text": "x"}], [{"type": "tool_reference"}]])
+def test_a_result_without_measurable_text_gets_the_rest(env, image):
+    session, tokens = context_of(env, *MEASURED, result("t2", "x" * 50), result("t3", image), prompt(20),
+                                 reply("m3", context=2000, output=0))
+    assert tokens == {"t1": 100, "t2": 25, "t3": 900 - 25 - 10}
+    assert session["other_tokens_estimate"] == 10
+
+
+def test_an_image_alone_gets_the_whole_growth(env):
+    _, tokens = context_of(env, reply("m1", use("t1"), output=0), result("t1", IMAGE), reply("m2", context=1500))
+    assert tokens == {"t1": 500}
+
+
+def test_nothing_is_estimated_without_a_measured_gap(env):
+    session, tokens = context_of(env, reply("m1", use("t1")), result("t1"))
+    assert tokens == {"t1": None}
+    assert session["tools"][0]["tokens_estimate"] is None and session["other_tokens_estimate"] is None
+
+
+def test_a_smaller_context_without_a_marker_gives_no_other(env):
+    session, tokens = context_of(env, *MEASURED, result("t2", "x" * 50), reply("m3", context=300, output=0))
+    assert tokens["t2"] == 25 and session["other_tokens_estimate"] is None and session["compactions"] == []
+
+
+def test_a_reply_without_usage_is_a_missing_part(env):
+    line = reply("m2")
+    del line["message"]["usage"]
+    session, tokens = context_of(env, reply("m1", use("t1")), result("t1"), line)
+    assert tokens == {"t1": None}
+    assert session["own_output_tokens"] is None and session["other_tokens_estimate"] is None
+
+
+def test_a_subagents_steps_are_estimated_from_its_own_transcript(env):
+    env.subagent(reply("s1", use("u1"), context=100, output=0), result("u1", "x" * 40), reply("s2", context=110),
+                 tool_use_id="t1")
+    session, tokens = context_of(env, reply("m1", use("t1", "Agent"), output=0), result("t1", "x" * 10),
+                                 reply("m2", context=1005))
+    assert tokens == {"t1": 5, "u1": 10}
+    assert [tool["tool"] for tool in session["tools"]] == ["Agent"] and len(session["points"]) == 2
+
+
+# ---------------------------------------------------------------------------
+# Contract and self-check
+# ---------------------------------------------------------------------------
+
+def rich_run(env):
+    env.records(record("t1", added=[changed_file()]), record("t2", capture="failed", errors=[{"code": "background"}]))
+    env.transcript(
+        prompt(), reply("m1", use("t1", "Bash", command=SECRET), use("t3", "Agent", prompt=SECRET)), result("t1"),
+        result("t3"), compaction(), reply("m2", use("t2", "Bash", command=SECRET), context=300, second=40),
+        result("t2"), reply("m3", context=400, second=50))
+    env.subagent(reply("s1", use("u1", "Grep", pattern=SECRET)), result("u1"), tool_use_id="t3")
+    env.transcript(reply("m1", use("t9")), result("t9"), session=S2)
+    return env.build(S1, S3, S2)
+
+
+def test_the_output_fits_the_contract(env):
+    validators = pytest.importorskip("jsonschema.validators")
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    run = rich_run(env)
+    env.transcript(*READ)
+    env.records()
+    complete = env.build()
+    assert run.step_list["complete"] is False and complete.step_list["complete"] is True
+    for found in (run, complete):
+        for name, value in (("step_list", found.step_list), ("context", found.context)):
+            validator = validators.Draft202012Validator({"$defs": schema["$defs"], "$ref": f"#/$defs/{name}"})
+            assert [error.message for error in validator.iter_errors(value)] == []
+
+
+def broken_step(**fields):
+    return lambda step_list, context: step_list["steps"][0].update(fields)
+
+
+def broken_list(**fields):
+    return lambda step_list, context: step_list.update(fields)
+
+
+def broken_session(**fields):
+    return lambda step_list, context: context["sessions"][0].update(fields)
+
+
+def swapped_compactions(step_list, context):
+    session = context["sessions"][0]
+    session["compactions"] = [{**session["compactions"][0], "after_reply": n} for n in (2, 1)]
+
+
+@pytest.mark.parametrize("damage, text", [
+    (broken_list(step_count=9), "step_count"),
+    (broken_list(not_fully_known_count=0), "not_fully_known_count"),
+    (broken_step(n=2), "not numbered"),
+    (broken_step(tool_use_id="t2"), "appears twice"),
+    (broken_list(missing_session_ids=["x"]), "not in session_ids"),
+    (broken_step(session_id=S3), "not read"),
+    (broken_list(complete=True), "complete does not agree"),
+    (broken_list(incomplete_reasons=["missing_transcript"]), "agree with the steps"),
+    (broken_list(incomplete_reasons=["step_not_fully_known"]), "agree with the sessions"),
+    (broken_list(incomplete_reasons=["step_not_fully_known", "missing_transcript", "odd"]), "no known code"),
+    (broken_step(fully_known=False), "agree with unknown_reasons"),
+    (broken_step(unknown_reasons=["two words"]), "is no code"),
+    (broken_step(target="/home/x"), "cleaned form"),
+    (broken_step(target="https://example.org/?q=x"), "cleaned form"),
+    (broken_step(reply=9), "reply that is no point"),
+    (broken_step(sidechain=True), "subagent's step"),
+    (broken_session(session_id="x"), "cover the sessions"),
+    (broken_session(points=[]), "start_tokens"),
+    (broken_session(start_tokens=1), "start_tokens"),
+    (broken_session(own_output_tokens=1), "own_output_tokens"),
+    (broken_session(other_tokens_estimate=1), "after a compaction"),
+    (broken_session(tools=[]), "calls per tool"),
+    (swapped_compactions, "not in order"),
+    (lambda s, c: c["sessions"][0]["compactions"][0].update(after_reply=9), "compaction names a reply"),
+    (lambda s, c: c["sessions"][0]["tools"][0].update(tokens_estimate=10**9), "sum over its steps"),
+    (lambda s, c: c["sessions"][1].update(start_tokens=5, other_tokens_estimate=5), "do not add up"),
+])
+def test_the_self_check_finds_a_broken_rule(env, ts, damage, text):
+    run = rich_run(env)
+    step_list, context = copied(run.step_list), copied(run.context)
+    damage(step_list, context)
+    assert any(text in found for found in ts.self_check(step_list, context))
+
+
+# ---------------------------------------------------------------------------
+# Command line
+# ---------------------------------------------------------------------------
+
+def test_exit_codes_and_output(env):
+    env.transcript(*READ)
+    done = env.call("--session-id", S1, "--transcripts-dir", str(env.transcripts))
+    assert done.returncode == 0, done.stderr
+    assert "step list: complete" in done.stdout and "  Read  succeeded: 1" in done.stdout
+    env.transcript(BASH, result("t1"))
+    done = env.call("--session-id", S1, "--projects-root", str(env.transcripts.parent))
+    assert done.returncode == 1
+    assert "step 1  Bash  succeeded: no_record" in done.stdout
+    done = env.call("--session-id", S1, "--projects-root", str(env.transcripts.parent), "--json")
+    assert done.returncode == 1 and sorted(json.loads(done.stdout)) == ["context", "step_list"]
+    assert [path for path in env.repo.rglob("*") if path.is_file()] == []
+
+
+def test_a_failed_self_check_exits_3_and_prints_no_result(env, ts, monkeypatch, capsys):
+    env.transcript(*READ)
+    monkeypatch.setattr(ts, "self_check", lambda step_list, context: ["a broken rule"])
+    with pytest.raises(SystemExit) as info:
+        ts.main(["--session-id", S1, "--transcripts-dir", str(env.transcripts), "--repo-root", str(env.repo), "--json"])
+    captured = capsys.readouterr()
+    assert info.value.code == 3 and captured.out == "" and "a broken rule" in captured.err
+
+
+@pytest.mark.parametrize("args", [
+    [],
+    ["--session-id", "../x"],
+    ["--session-id", S1, "--transcripts-dir", "gone"],
+    ["--session-id", S1, "--window-tokens", "0"],
+    ["--session-id", S1, "--watched-folder", "gone"],
+])
+def test_bad_input_exits_2(env, args):
+    place = [] if "--transcripts-dir" in args else ["--projects-root", str(env.transcripts.parent)]
+    assert env.call(*args, *place).returncode == 2

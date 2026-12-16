@@ -261,14 +261,16 @@ def model_tokens(model_usage):
 
 
 def main_replies(rows):
-    """[{n, model, context_tokens}] of a session's main-chain model replies, in order, n from 1.
+    """[{n, model, context_tokens, output_tokens, ts, message_id, index}] of a session's main-chain
+    model replies, in order, n from 1.
 
     Lines with the same message.id are one reply; a line without one is a reply of its own.
     Assistant lines that Claude Code wrote itself are no model replies and are left out.
-    context_tokens is input + cache read + cache creation of the reply's first line; null if
-    that line reports no usage."""
+    The values are those of the reply's first line, and index is that line's position in rows.
+    context_tokens is input + cache read + cache creation. A value that is missing or malformed
+    is null."""
     replies, seen = [], set()
-    for line in rows:
+    for index, line in enumerate(rows):
         message = line.get("message")
         if line.get("type") != "assistant" or line.get("isSidechain") is True or not isinstance(message, dict):
             continue
@@ -278,11 +280,16 @@ def main_replies(rows):
         if isinstance(message_id, str):
             seen.add(message_id)
         usage = message.get("usage")
-        known = isinstance(usage, dict) and is_count(usage.get("input_tokens"))
+        usage = usage if isinstance(usage, dict) else {}
+        known, output, ts = is_count(usage.get("input_tokens")), usage.get("output_tokens"), line.get("timestamp")
         replies.append({
             "n": len(replies) + 1,
             "model": identifier(model) if isinstance(model, str) else None,
             "context_tokens": sum(usage[k] for k in CONTEXT_KEYS if is_count(usage.get(k))) if known else None,
+            "output_tokens": output if is_count(output) and output >= 0 else None,
+            "ts": ts if isinstance(ts, str) and UTC_TS.fullmatch(ts) else None,
+            "message_id": message_id if isinstance(message_id, str) else None,
+            "index": index,
         })
     return replies
 

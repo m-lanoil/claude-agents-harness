@@ -489,12 +489,26 @@ def test_main_replies_are_numbered_and_sized(reader):
     del no_id["message"]["id"]
     rows = [assistant("msg_a"), assistant("msg_a", [tool_use("toolu_1")]), synthetic("msg_x"),
             assistant("msg_side", sidechain=True), assistant("msg_b", model="/home/x y"), no_usage, no_id, no_id]
-    assert reader["main_replies"](rows) == [
+    replies = reader["main_replies"](rows)
+    assert [{key: reply[key] for key in ("n", "model", "context_tokens")} for reply in replies] == [
         {"n": 1, "model": "example-model", "context_tokens": 122},
         {"n": 2, "model": "<unrecognised>", "context_tokens": 122},
         {"n": 3, "model": "example-model", "context_tokens": None},
         {"n": 4, "model": "example-model", "context_tokens": 5},
         {"n": 5, "model": "example-model", "context_tokens": 5},
+    ]
+
+
+def test_main_replies_carry_the_place_time_and_output_of_their_first_line(reader):
+    later = assistant("msg_a", [tool_use("toolu_1")], ts="2026-12-01T10:00:09.000Z")
+    odd = assistant("msg_b", use=usage(out=-1), ts="yesterday")
+    no_id = assistant("msg_c")
+    del no_id["message"]["id"], no_id["message"]["usage"]
+    replies = reader["main_replies"]([user(), assistant("msg_a"), later, odd, no_id])
+    assert [(r["index"], r["message_id"], r["ts"], r["output_tokens"]) for r in replies] == [
+        (1, "msg_a", "2026-12-01T10:00:00.000Z", 10),
+        (3, "msg_b", None, None),
+        (4, None, "2026-12-01T10:00:00.000Z", None),
     ]
 
 
