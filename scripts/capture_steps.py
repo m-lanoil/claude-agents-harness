@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Record which files each shell command of a worker session adds, changes or deletes.
+"""Record which files each shell command of a session adds, changes or deletes.
 
 As a Claude Code hook (the hook's JSON input on stdin):
   python3 scripts/capture_steps.py --root <dir> [--root <dir> ...]
       [--optional-root <dir> ...] [--shared <dir or prefix*> ...]
+      [--background-script <file>] [--excluded-commands [<pattern> ...]]
 List the Bash calls of a session whose effect on files is not fully known:
   python3 scripts/capture_steps.py --check <transcript>
 Standard library only. Runs from any working directory.
@@ -25,8 +26,17 @@ logs/steps/<session_id>.jsonl:
   deleted      [{"path"}]
   generated    one entry per generated folder (.venv, .git, ...) with counts
   uncredited   one entry per --shared folder with counts; another process may have made them
-Paths are relative to the repo root, or start with the root's folder name outside it. The
-command text, its output and file contents are never written.
+  outside_sandbox   whether the command ran outside the shell's lock (the sandbox); null if that
+               is not certain, or if the command was refused or may not have run
+  watched_folders   the folders that were compared; null if they were not
+Paths are relative to the repo root ("." is the repo itself), or start with the root's folder
+name outside it. The command text, its output, file contents and the --excluded-commands patterns
+are never written.
+
+A change is seen only in the folders that are compared. A command that ran outside the lock can
+have changed other files. Inside the lock, a folder that is writable but is no root has the same
+gap: in orchestrator sessions that is the uv cache (~/.cache/uv), left out on purpose. The folder
+logs/steps, which this hook writes itself, is never listed, whatever the roots are.
 
 A file counts as changed if its type, permissions, size, inode, modification time or metadata
 change time differs, so a command that only touches a file or changes its permissions counts.
@@ -34,6 +44,14 @@ change time differs, so a command that only touches a file or changes its permis
 --root must exist before or after each command, otherwise capture failed. --optional-root may
 be missing. --shared names one folder, or with a "*" at the end every folder whose path starts
 with the text before it. Each such folder is summarised under "uncredited".
+
+Outside the lock: --excluded-commands says that the settings lock the shell strictly (no start
+without the lock, no retry outside it) and lists every excludedCommands pattern that applies to
+the session; no pattern after it means none. Without the option outside_sandbox is always null.
+It is true for one plain command that matches a pattern as a whole, false if no pattern occurs in
+the text, and null otherwise, because Claude Code keeps some calls inside despite a match. Quotes,
+backslashes and repeated spaces are ignored in the search, so a pattern that is only quoted gives
+null too.
 
 Overlaps: while a Bash command is open, a second one of the same session is refused. Commands
 of other sessions that use this hook are recorded as overlaps. A Write, Edit or NotebookEdit
@@ -45,6 +63,10 @@ looked for in the text only, also inside quotes, so there are false alarms, and 
 in another way is missed. Until the owner's next prompt, later commands of the session that have
 changes list that command under "overlaps". The same goes for a command that was interrupted or
 moved to the background.
+
+--background-script names one script that changes no file, so a command that runs it may go to
+the background and still be fully known. The whole command must be "python3 <absolute path of the
+script>" with plain arguments: no quotes, operators, substitutions or second line.
 
 A command whose after hook never ran is closed by PostToolBatch, or else by the next command
 once the owner has sent a new prompt or OPEN_LIMIT has passed.
@@ -79,6 +101,18 @@ HIDES_OPERATOR = re.compile(r"\\.|<\d*-\d*>", re.DOTALL)
 # An "&" that is not part of && &> >& <& |&
 BACKGROUND = re.compile(r"(?<![&|<>])&(?![&>])")
 DETACHING_WORD = re.compile(r"\b(?:nohup|setsid|disown)\b")
+PLAIN_CHARACTER = r"[A-Za-z0-9_@%+=:,./-]"
+PLAIN_WORDS = re.compile(rf"{PLAIN_CHARACTER}+(?: {PLAIN_CHARACTER}+)*")
+# One command whose arguments may be quoted, without anything that the shell would expand.
+PLAIN_COMMAND = re.compile(
+    rf"""{PLAIN_CHARACTER}+(?: (?:{PLAIN_CHARACTER}|'[^'\r\n]*'|"[^"$`\\!\r\n]*")+)*"""
+)
+# Plain commands that Claude Code can keep inside the lock although a pattern matches.
+KEPT_INSIDE = re.compile(
+    r"(?:sudo|eval|xargs|unshare|cd|pushd|popd|make|git (?:clone|init|worktree|bundle))(?: |$)|[^ ]*/"
+)
+# What the shell removes from a word: a line continuation, other backslashes, quotes, $' and $"
+QUOTING = re.compile(r"\\\n|\\|\$?['\"]")
 REFUSAL = (
     "Another shell command of this session is still open. The file changes of each shell command "
     "are recorded separately, so only one can run at a time. This command did not run. Wait for "
@@ -106,11 +140,52 @@ def may_leave_process(command):
     return bool(DETACHING_WORD.search(command) or BACKGROUND.search(HIDES_OPERATOR.sub("x", command)))
 
 
+def simplified(text):
+    """Text without quotes, backslashes and repeated whitespace."""
+    return " ".join(QUOTING.sub("", text).split())
+
+
+def pattern_regex(pattern):
+    """(regex, may_end) for an excludedCommands pattern. may_end: the pattern ends in " *", which
+    also matches the command without arguments; the regex then leaves that ending out."""
+    if pattern.endswith(":*"):
+        pattern = pattern[:-2] + " *"
+    may_end = pattern.endswith(" *") and pattern.count("*") == 1
+    if may_end:
+        pattern = pattern[:-2]
+    return ".*".join(re.escape(part) for part in pattern.split("*")), may_end
+
+
+def outside_lock(command, patterns):
+    """Whether a command runs outside the lock: True, False, or None if that is not certain."""
+    if patterns is None or not isinstance(command, str):
+        return None
+    plain = PLAIN_COMMAND.fullmatch(command) and not KEPT_INSIDE.match(command)
+    text = simplified(command)
+    uncertain = False
+    for pattern in patterns:
+        regex, may_end = pattern_regex(pattern)
+        if plain and re.fullmatch(regex + ("(?: .*)?" if may_end else ""), command):
+            return True
+        regex, _ = pattern_regex(simplified(pattern))
+        uncertain = uncertain or re.search(rf"(?<![\w-]){regex}(?![\w-])", text) is not None
+    return None if uncertain else False
+
+
+def runs_script(command, script):
+    """Whether the whole command is python3 with this script and plain arguments."""
+    if script is None or not isinstance(command, str) or not PLAIN_WORDS.fullmatch(command):
+        return False
+    words = command.split(" ")
+    return (len(words) > 1 and words[0] == "python3" and Path(words[1]).is_absolute()
+            and same_path(Path(words[1]), Path(script).expanduser()))
+
+
 # ---------------------------------------------------------------------------
 # Roots
 # ---------------------------------------------------------------------------
 
-def same_folder(a, b):
+def same_path(a, b):
     try:
         return a.samefile(b)
     except OSError:
@@ -121,25 +196,34 @@ def below(path, folder):
     """path relative to folder, or None if it is not inside. Folders are compared on disk, so
     another spelling of the same folder (letter case, links) is recognised."""
     for parent in (path, *path.parents):
-        if same_folder(parent, folder):
+        if same_path(parent, folder):
             return path.relative_to(parent).as_posix()
     return None
 
 
+def join(label, name):
+    """The recorded form of a path inside a folder. The repo root itself has the label "."."""
+    return name if label == "." else f"{label}/{name}"
+
+
 class Roots:
     def __init__(self, required, optional, shared, repo_root):
+        self.steps = repo_root / "logs" / "steps"  # written by this hook, so never listed
         self.folders = {}  # label -> Path
         self.required = set()
         for text in [*required, *optional]:
             path = Path(text).expanduser().resolve()
             label = below(path, repo_root) or path.name
-            if label in self.folders and not same_folder(self.folders[label], path):
+            if label in self.folders and not same_path(self.folders[label], path):
                 raise Skip("two roots have the same name")
             self.folders[label] = path
             if text in required:
                 self.required.add(label)
         if not self.required:
             raise Skip("no --root given")
+        for label, path in self.folders.items():
+            if "." in self.folders and below(path, repo_root) is None and (repo_root / label).exists():
+                raise Skip("a root outside the repo has the name of something in the repo")
         paths = [Path(text).expanduser() for text in shared]
         paths = [str(path.parent.resolve() / path.name) for path in paths]
         self.shared_folders = {path for path in paths if not path.endswith("*")}
@@ -154,7 +238,7 @@ class Roots:
         for label, folder in self.folders.items():
             inner = below(path, folder)
             if inner is not None:
-                return f"{label}/{inner}"
+                return join(label, inner)
         return None
 
 
@@ -181,6 +265,8 @@ def take_snapshot(roots):
     """
     files, groups, missing, errors, paths = {}, {}, [], [], {}
     for root_label, root in roots.folders.items():
+        if below(root, roots.steps) is not None:
+            continue
         if not root.is_dir():
             missing.append(root_label)
             continue
@@ -196,9 +282,11 @@ def take_snapshot(roots):
                 errors.append({"code": "unreadable", "path": label})
                 continue
             for entry in entries:
-                name = f"{label}/{entry.name}"
+                name = join(label, entry.name)
                 try:
                     if entry.is_dir(follow_symlinks=False):
+                        if entry.name == "steps" and same_path(Path(entry.path), roots.steps):
+                            continue
                         inner = group
                         if inner is None and roots.is_shared(entry.path):
                             inner = name
@@ -323,7 +411,7 @@ class Hook:
         self.session = payload.get("session_id")
         if not isinstance(self.session, str) or not re.fullmatch(SESSION_ID, self.session):
             raise Skip("the hook input has no valid session_id")
-        self.steps = repo_root / "logs" / "steps"
+        self.steps = repo_root / "logs" / "steps"  # also in Roots
         self.open = self.steps / "open"
         self.command_path = self.open / f"{self.session}.command.json"
         self.snapshot_path = self.open / f"{self.session}.snapshot.json"
@@ -371,9 +459,17 @@ class Hook:
         note = {"for": command.get("tool_use_id"), **reference(mine)}
         write_json(self.open / f"{session}.note.{mine['tool_use_id']}.json", note)
 
-    def leaves_process(self):
+    def tool_input(self):
         tool_input = self.payload.get("tool_input")
-        return may_leave_process(tool_input.get("command") if isinstance(tool_input, dict) else None)
+        return tool_input if isinstance(tool_input, dict) else {}
+
+    def leaves_process(self):
+        return may_leave_process(self.tool_input().get("command"))
+
+    def outside_sandbox(self):
+        if self.tool_input().get("dangerouslyDisableSandbox"):
+            return None  # a strict lock ignores it, but this hook cannot see the lock
+        return outside_lock(self.tool_input().get("command"), self.args.excluded_commands)
 
     def mark_left_process(self, state):
         self.open.mkdir(parents=True, exist_ok=True)
@@ -403,7 +499,9 @@ class Hook:
                 "ended_at": stamp(now()), "result": result,
                 "capture": "failed" if errors else "complete", "errors": errors,
                 "overlaps": [], "added": [], "changed": [], "deleted": [], "generated": [],
-                "uncredited": [], **changes}
+                "uncredited": [],
+                "outside_sandbox": state.get("outside_sandbox") if result in ("succeeded", "failed") else None,
+                "watched_folders": None, **changes}
         self.steps.mkdir(parents=True, exist_ok=True)
         # One unbuffered write in append mode, so lines of parallel hooks do not mix.
         with open(self.steps / f"{self.session}.jsonl", "ab", buffering=0) as handle:
@@ -412,7 +510,7 @@ class Hook:
     # -- before a call ------------------------------------------------------
 
     def before_command(self):
-        mine = self.state()
+        mine = self.state(outside_sandbox=self.outside_sandbox())
         if self.leaves_process():
             mine["may_leave_process"] = True
         self.open.mkdir(parents=True, exist_ok=True)
@@ -449,8 +547,7 @@ class Hook:
         return None
 
     def before_file_tool(self):
-        tool_input = self.payload.get("tool_input")
-        target = tool_input.get("file_path") if isinstance(tool_input, dict) else None
+        target = self.tool_input().get("file_path")
         label = None  # an unknown target may be any of the changes
         if isinstance(target, str):
             label = self.roots().label(Path(target))
@@ -487,7 +584,8 @@ class Hook:
         command, before = read_json(self.command_path), read_json(self.snapshot_path)
         if command is None or command.get("tool_use_id") != call_id:
             self.record({"tool_use_id": call_id, "agent_id": self.payload.get("agent_id"),
-                         "may_leave_process": self.leaves_process()}, result, [*errors, {"code": "no_snapshot"}])
+                         "may_leave_process": self.leaves_process(),
+                         "outside_sandbox": self.outside_sandbox()}, result, [*errors, {"code": "no_snapshot"}])
             return
         try:
             if before is None or before.get("tool_use_id") != call_id:
@@ -509,6 +607,7 @@ class Hook:
                 "deleted": [{"path": label} for label in deleted],
                 "generated": generated,
                 "uncredited": group_changes(before["groups"], after["groups"], "uncredited"),
+                "watched_folders": list(roots.folders),
             }
             # Read last: a call that starts after this point cannot have changed what was compared.
             known = [*before["overlaps"], *(before["earlier"] if touched else [])]
@@ -536,16 +635,16 @@ class Hook:
     def outcome(self):
         """(result, errors) of a Bash call from its after hook."""
         failed = self.payload.get("hook_event_name") == "PostToolUseFailure"
-        response, tool_input = self.payload.get("tool_response"), self.payload.get("tool_input")
+        response = self.payload.get("tool_response")
         errors = []
         interrupted = self.payload.get("is_interrupt") is True
-        background = isinstance(tool_input, dict) and tool_input.get("run_in_background") is True
+        background = self.tool_input().get("run_in_background") is True
         if isinstance(response, dict):
             interrupted = interrupted or response.get("interrupted") is True
             background = background or any(key.startswith("background") and value for key, value in response.items())
         if interrupted:
             errors.append({"code": "interrupted"})
-        if background:
+        if background and not runs_script(self.tool_input().get("command"), self.args.background_script):
             errors.append({"code": "background"})
         # After a failed call, PostToolUse gets the error text instead of an object.
         return ("failed" if failed or isinstance(response, str) else "succeeded"), errors
@@ -703,6 +802,12 @@ def build_parser():
     parser.add_argument("--shared", action="append", default=[], metavar="DIR",
                         help="folder other processes write to; counted, not credited; a * at the end "
                              "makes it a prefix; repeatable")
+    parser.add_argument("--background-script", metavar="FILE",
+                        help="script that changes no file; a plain python3 command that runs it may go to "
+                             "the background")
+    parser.add_argument("--excluded-commands", nargs="*", metavar="PATTERN",
+                        help="the shell's lock is strict, and these are all its excludedCommands patterns; "
+                             "put this option last")
     parser.add_argument("--check", metavar="TRANSCRIPT", help="the session's transcript (.jsonl)")
     parser.add_argument("--repo-root", default=str(REPO_ROOT), help="repo root; default: the repo holding this script")
     return parser

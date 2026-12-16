@@ -1,5 +1,5 @@
 """Tests for scripts/capture_steps.py: what a record holds, commands that overlap, never finish
-or leave a process behind, error handling, and the coverage check.
+or leave a process behind, commands outside the lock, error handling, and the coverage check.
 
 The script runs as a separate process, as Claude Code runs it, from a working directory outside
 the repo, against a fake repo root. A test plays the command itself between the two hook calls."""
@@ -18,6 +18,7 @@ S1 = "11111111-1111-4111-8111-111111111111"
 S2 = "22222222-2222-4222-8222-222222222222"
 WORKER = "workers/developer"
 CHANGES = ("added", "changed", "deleted", "generated", "uncredited")
+EXCLUDED = ["git push *", "gh pr *", "git fetch"]
 
 
 class Env:
@@ -229,6 +230,149 @@ def test_a_root_reached_through_a_link_keeps_its_repo_path(env):
     assert [entry["path"] for entry in env.record()["added"]] == ["output/a.txt"]
 
 
+@pytest.mark.parametrize("root, expected", [
+    (".", ["logs/note.md", "output/steps/a.txt"]),
+    ("logs", ["logs/note.md"]),
+    ("logs/steps", []),
+])
+def test_the_folder_of_the_records_is_never_listed(env, root, expected):
+    """And paths in the repo root itself are plain repo paths."""
+    env.options = ["--root", str(env.repo / root)]
+    put(env.repo / "logs" / "steps" / "old.jsonl", "x")
+    env.before("toolu_1")
+    put(env.repo / "logs" / "steps" / "old.jsonl", "longer")
+    put(env.repo / "logs" / "steps" / "other.jsonl", "x")
+    put(env.repo / "logs" / "note.md", "x")
+    put(env.output / "steps" / "a.txt", "x")
+    env.after("toolu_1")
+    record = env.record()
+    assert (record["capture"], record["changed"]) == ("complete", [])
+    assert [entry["path"] for entry in record["added"]] == expected
+
+
+def test_a_write_in_the_repo_root_is_matched_to_the_change(env):
+    env.options = ["--root", str(env.repo)]
+    target = env.repo / "README.md"
+    env.before("toolu_1")
+    env.write_tool("PreToolUse", "toolu_w", target)
+    put(target)
+    env.after("toolu_1")
+    assert [other["path"] for other in env.record()["overlaps"]] == ["README.md"]
+
+
+def test_an_outside_root_may_not_be_confused_with_a_repo_folder(env):
+    env.options = ["--root", str(env.repo), "--root", str(env.temp)]
+    (env.repo / env.temp.name).mkdir()
+    assert list(env.before("toolu_1")) == ["systemMessage"]
+
+
+def test_a_record_names_the_watched_folders(env):
+    env.before("toolu_1")
+    env.after("toolu_1")
+    env.after("toolu_2")
+    compared, not_compared = env.records()
+    assert compared["watched_folders"] == [WORKER, "output", "claude-1"]
+    assert not_compared["watched_folders"] is None
+
+
+# ---------------------------------------------------------------------------
+# Commands outside the lock
+# ---------------------------------------------------------------------------
+
+def outside(env, command, patterns, **fields):
+    """The outside_sandbox value recorded for a command."""
+    if patterns is not None:
+        env.options += ["--excluded-commands", *patterns]
+    fields = {"tool_input": {"command": command, **fields}}
+    env.before("toolu_1", **fields)
+    env.after("toolu_1", **fields)
+    for path in (env.repo / "logs").rglob("*.json*"):
+        assert "push" not in path.read_text(encoding="utf-8")
+    return env.record()["outside_sandbox"]
+
+
+@pytest.mark.parametrize("command", [
+    "git push",
+    "git push -u origin feat/x",
+    "git fetch",
+    """gh pr create --title "a; b" --body 'c $d & e'""",
+])
+def test_one_plain_excluded_command_runs_outside(env, command):
+    assert outside(env, command, EXCLUDED) is True
+
+
+@pytest.mark.parametrize("command", ["ls", "git status && ls > log", "git -C . push", "git pushx", "legit push"])
+def test_a_command_without_a_match_stays_inside(env, command):
+    assert outside(env, command, EXCLUDED) is False
+
+
+@pytest.mark.parametrize("command", [
+    "git fetch origin",
+    "cd /x && git push",
+    "git push; ls",
+    "git push\nls",
+    "git push | cat",
+    "git push &",
+    "git push > log",
+    "git push 2>&1",
+    "git push $(cat branch)",
+    "git push `cat branch`",
+    'git push "$BRANCH"',
+    "git push $BRANCH",
+    "(git push)",
+    "if true; then git push; fi",
+    "sh -c 'git push'",
+    "/usr/bin/git push",
+    "timeout 9 git push",
+    "A=1 git push",
+    "eval git push",
+    "git  push",
+    "git 'push'",
+    "git $'push'",
+    "git \\\npush",
+    "git pu\\\nsh",
+    "echo git push",
+])
+def test_any_other_call_with_a_match_is_uncertain(env, command):
+    assert outside(env, command, EXCLUDED) is None
+
+
+@pytest.mark.parametrize("pattern, command, expected", [
+    ("docker:*", "docker ps", True),
+    ("docker", "docker ps", None),
+    ("ls*", "lsof", True),
+    ("ls *", "lsof", False),
+    ("* --version", "node --version", True),
+    ("git log * main", "git log main", False),
+    ("sudo *", "sudo ls", None),
+    ("git *", "git clone x /y", None),
+    ("git *", "git status", True),
+])
+def test_patterns_match_as_permission_rules_do(env, pattern, command, expected):
+    assert outside(env, command, [pattern]) is expected
+
+
+def test_without_the_option_nothing_is_known(env):
+    assert outside(env, "ls", None) is None
+
+
+def test_a_strict_lock_without_exclusions_keeps_everything_inside(env):
+    assert outside(env, "git push > log", []) is False
+
+
+def test_a_request_to_leave_the_lock_is_uncertain(env):
+    assert outside(env, "ls", EXCLUDED, dangerouslyDisableSandbox=True) is None
+
+
+def test_a_command_that_did_not_run_was_not_outside(env):
+    env.options += ["--excluded-commands", *EXCLUDED]
+    push = {"tool_input": {"command": "git push"}}
+    env.before("toolu_1", **push)
+    assert denied(env.before("toolu_2", **push))
+    env.hook("PostToolBatch", tool_calls=[{"tool_name": "Bash", "tool_use_id": "toolu_1"}])
+    assert [(r["result"], r["outside_sandbox"]) for r in env.records()] == [("refused", None), ("unknown", None)]
+
+
 # ---------------------------------------------------------------------------
 # Overlaps and commands that never finish
 # ---------------------------------------------------------------------------
@@ -403,6 +547,50 @@ def test_later_changes_may_come_from_a_background_command(env, option, response)
     env.after("toolu_2")
     first, second = env.records()
     assert codes(first) == ["background"]
+    assert second["overlaps"] == [left_by("toolu_1")]
+
+
+def run_in_background(env, command):
+    """The records of a background command and of a later command with a change."""
+    script = env.repo / "scripts" / "wait.py"
+    put(script, "")
+    put(script.with_name("other.py"), "")
+    env.options += ["--background-script", str(script)]
+    fields = {"tool_input": {"command": command.replace("SCRIPTS", str(script.parent)), "run_in_background": True}}
+    env.before("toolu_1", **fields)
+    env.after("toolu_1", **fields, tool_response={"backgroundTaskId": "b1"})
+    env.before("toolu_2")
+    put(env.output / "a.txt")
+    env.after("toolu_2")
+    return env.records()
+
+
+@pytest.mark.parametrize("command", ["python3 SCRIPTS/wait.py", "python3 SCRIPTS/wait.py --limit 5 --interval=0.5"])
+def test_the_background_script_is_fully_known(env, command):
+    first, second = run_in_background(env, command)
+    assert (first["result"], first["capture"], first["errors"]) == ("succeeded", "complete", [])
+    assert (second["capture"], second["overlaps"]) == ("complete", [])
+
+
+@pytest.mark.parametrize("command", [
+    "python3 SCRIPTS/other.py",
+    "python3 scripts/wait.py",
+    "python3 -i SCRIPTS/wait.py",
+    "python3",
+    "SCRIPTS/wait.py",
+    "A=1 python3 SCRIPTS/wait.py",
+    "cd /x && python3 SCRIPTS/wait.py",
+    "python3 SCRIPTS/wait.py; ls",
+    "python3 SCRIPTS/wait.py\nls",
+    "python3 SCRIPTS/wait.py > log",
+    "python3 SCRIPTS/wait.py | cat",
+    "python3 SCRIPTS/wait.py &",
+    "python3 SCRIPTS/wait.py $(ls)",
+    "python3 SCRIPTS/wait.py '5'",
+])
+def test_any_other_background_command_is_not_known(env, command):
+    first, second = run_in_background(env, command)
+    assert "background" in codes(first)
     assert second["overlaps"] == [left_by("toolu_1")]
 
 

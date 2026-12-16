@@ -30,6 +30,225 @@
           }
         ]
       }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/../../scripts/capture_steps.py",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}/../..",
+              "--root",
+              "<YOUR_HARNESS_LAB_ROOT>",
+              "--root",
+              "/tmp/claude-<YOUR_UID>",
+              "--optional-root",
+              "/tmp/claude",
+              "--optional-root",
+              "~/.npm/_logs",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/s",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/-*",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/bash-edit-diff",
+              "--background-script",
+              "${CLAUDE_PROJECT_DIR}/../../scripts/wait_for_run.py",
+              "--excluded-commands",
+              "git push *",
+              "git pull *",
+              "git fetch *",
+              "git ls-remote *",
+              "gh pr *",
+              "gh run *",
+              "gh issue *",
+              "gh repo view *",
+              "gh auth status *",
+              "python3 <YOUR_PROJECT_ROOT>/scripts/wait_for_run.py *"
+            ],
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/../../scripts/capture_steps.py",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}/../..",
+              "--root",
+              "<YOUR_HARNESS_LAB_ROOT>",
+              "--root",
+              "/tmp/claude-<YOUR_UID>",
+              "--optional-root",
+              "/tmp/claude",
+              "--optional-root",
+              "~/.npm/_logs",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/s",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/-*",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/bash-edit-diff",
+              "--background-script",
+              "${CLAUDE_PROJECT_DIR}/../../scripts/wait_for_run.py",
+              "--excluded-commands",
+              "git push *",
+              "git pull *",
+              "git fetch *",
+              "git ls-remote *",
+              "gh pr *",
+              "gh run *",
+              "gh issue *",
+              "gh repo view *",
+              "gh auth status *",
+              "python3 <YOUR_PROJECT_ROOT>/scripts/wait_for_run.py *"
+            ],
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash|Write|Edit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/../../scripts/capture_steps.py",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}/../..",
+              "--root",
+              "<YOUR_HARNESS_LAB_ROOT>",
+              "--root",
+              "/tmp/claude-<YOUR_UID>",
+              "--optional-root",
+              "/tmp/claude",
+              "--optional-root",
+              "~/.npm/_logs",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/s",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/-*",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/bash-edit-diff",
+              "--background-script",
+              "${CLAUDE_PROJECT_DIR}/../../scripts/wait_for_run.py",
+              "--excluded-commands",
+              "git push *",
+              "git pull *",
+              "git fetch *",
+              "git ls-remote *",
+              "gh pr *",
+              "gh run *",
+              "gh issue *",
+              "gh repo view *",
+              "gh auth status *",
+              "python3 <YOUR_PROJECT_ROOT>/scripts/wait_for_run.py *"
+            ],
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "PostToolBatch": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/../../scripts/capture_steps.py",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}/../..",
+              "--root",
+              "<YOUR_HARNESS_LAB_ROOT>",
+              "--root",
+              "/tmp/claude-<YOUR_UID>",
+              "--optional-root",
+              "/tmp/claude",
+              "--optional-root",
+              "~/.npm/_logs",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/s",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/-*",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/bash-edit-diff",
+              "--background-script",
+              "${CLAUDE_PROJECT_DIR}/../../scripts/wait_for_run.py",
+              "--excluded-commands",
+              "git push *",
+              "git pull *",
+              "git fetch *",
+              "git ls-remote *",
+              "gh pr *",
+              "gh run *",
+              "gh issue *",
+              "gh repo view *",
+              "gh auth status *",
+              "python3 <YOUR_PROJECT_ROOT>/scripts/wait_for_run.py *"
+            ],
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": false,
+    "excludedCommands": [
+      "git push *",
+      "git pull *",
+      "git fetch *",
+      "git ls-remote *",
+      "gh pr *",
+      "gh run *",
+      "gh issue *",
+      "gh repo view *",
+      "gh auth status *",
+      "python3 <YOUR_PROJECT_ROOT>/scripts/wait_for_run.py *"
+    ],
+    "filesystem": {
+      "allowWrite": [
+        "<YOUR_PROJECT_ROOT>",
+        "<YOUR_HARNESS_LAB_ROOT>",
+        "~/.cache/uv"
+      ],
+      "denyWrite": [
+        "/tmp/claude-<YOUR_UID>/s",
+        "/private/tmp/claude-<YOUR_UID>/s",
+        "/tmp/claude-<YOUR_UID>/-*",
+        "/private/tmp/claude-<YOUR_UID>/-*",
+        "/tmp/claude-<YOUR_UID>/bash-edit-diff",
+        "/private/tmp/claude-<YOUR_UID>/bash-edit-diff",
+        "<YOUR_PROJECT_ROOT>/logs/steps"
+      ]
+    },
+    "network": {
+      "allowedDomains": [
+        "pypi.org",
+        "files.pythonhosted.org"
+      ]
+    }
+  },
+  "permissions": {
+    "deny": [
+      "Monitor"
     ]
   }
 }

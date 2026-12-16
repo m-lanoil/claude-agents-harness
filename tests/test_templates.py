@@ -6,6 +6,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 PLACEHOLDER = "<YOUR_PROJECT_ROOT>"
+HARNESS_LAB = "<YOUR_HARNESS_LAB_ROOT>"
 WORKERS = ["architect", "content", "developer", "researcher", "scout"]
 
 MCP_TEMPLATES = [".mcp.template.json", "workers/content/.mcp.template.json", "workers/scout/.mcp.template.json"]
@@ -136,6 +137,54 @@ def test_orchestrator_local_template_can_reach_the_whole_repo_with_the_root_serv
     settings = load(f"{ORCHESTRATOR}/.claude/settings.local.template.json")
     assert settings["permissions"]["additionalDirectories"] == [PLACEHOLDER]
     assert set(settings["enabledMcpjsonServers"]) == set(load(".mcp.template.json")["mcpServers"])
+
+
+def orchestrator_settings():
+    return load(f"{ORCHESTRATOR}/.claude/settings.template.json")
+
+
+def step_capture_options(event):
+    """{option: [values]} of the step capture hook of an event; the repo root as the placeholder."""
+    (entry,) = orchestrator_settings()["hooks"][event]
+    (hook,) = entry["hooks"]
+    script, *words = [word.replace("${CLAUDE_PROJECT_DIR}/../..", PLACEHOLDER) for word in hook["args"]]
+    assert script == f"{PLACEHOLDER}/scripts/capture_steps.py"
+    options = {}
+    for word in words:
+        if word.startswith("--"):
+            values = options.setdefault(word, [])
+        else:
+            values.append(word)
+    return options
+
+
+STEP_CAPTURE_EVENTS = ["PreToolUse", "PostToolUse", "PostToolUseFailure", "PostToolBatch"]
+
+
+def test_orchestrator_shell_lock_is_strict():
+    sandbox = orchestrator_settings()["sandbox"]
+    assert sandbox["enabled"] is True
+    assert sandbox["failIfUnavailable"] is True
+    assert sandbox["allowUnsandboxedCommands"] is False
+    assert set(sandbox["filesystem"]) == {"allowWrite", "denyWrite"}
+    assert sandbox["network"] == {"allowedDomains": ["pypi.org", "files.pythonhosted.org"]}
+
+
+@pytest.mark.parametrize("event", STEP_CAPTURE_EVENTS)
+def test_step_capture_knows_the_commands_that_run_outside_the_lock(event):
+    options = step_capture_options(event)
+    assert options["--excluded-commands"] == orchestrator_settings()["sandbox"]["excludedCommands"]
+    (script,) = options["--background-script"]
+    assert resolve(script).is_file()
+
+
+@pytest.mark.parametrize("event", STEP_CAPTURE_EVENTS)
+def test_the_orchestrator_shell_writes_only_where_step_capture_looks(event):
+    """Except in the uv cache, which is not watched on purpose."""
+    options, filesystem = step_capture_options(event), orchestrator_settings()["sandbox"]["filesystem"]
+    assert set(filesystem["allowWrite"]) == {PLACEHOLDER, HARNESS_LAB, "~/.cache/uv"}
+    assert {PLACEHOLDER, HARNESS_LAB} <= set(options["--root"])
+    assert {*options["--shared"], f"{PLACEHOLDER}/logs/steps"} <= set(filesystem["denyWrite"])
 
 
 def test_root_local_template_enables_servers_from_the_root_mcp_template():
