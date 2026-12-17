@@ -4,8 +4,8 @@ orchestrator cross-check, the manifest and the bundle layout.
 Everything runs in tmp_path: a fake repo root with a copy of the schema, hand-built trace
 files and cut-down orchestrator transcripts with placeholder text. git_state is replaced by
 a fake. The fixtures follow the shape of a real task (a reconstructed task_opened, a
-rule_change and gates in the live file; brief, hop_run and hop_result per hop in the
-rebuilt file) without any of its text."""
+rule_change and gates in the live file; brief, hop_run, hop_steps and hop_result per hop in
+the rebuilt file) without any of its text."""
 import hashlib
 import json
 import os
@@ -17,7 +17,7 @@ import pytest
 pytest.importorskip("jsonschema.validators")
 
 SCRIPT_DIR = Path(__file__).resolve().parent.parent
-SCHEMA = SCRIPT_DIR.parent / "contracts" / "trace.v0.1.schema.json"
+SCHEMA = SCRIPT_DIR.parent / "contracts" / "trace.v0.2.schema.json"
 TASK = "2026-12-09-example-task"
 TOPIC = "topic_x"
 SECRET = "SECRET-PROMPT-4b2d"
@@ -119,15 +119,29 @@ class Env:
         return self.event("hop_run", self.summary.empty_data([], []), ts, hop=hop,
                           fidelity="reconstructed", source="transcript")
 
+    def hop_steps(self, hop, ts, target=None):
+        """A step list with one fetch of target, or the list of a hop whose session is not known."""
+        step = {"n": 1, "session_id": S1, "tool_use_id": "t1", "reply": 1, "sidechain": False, "ts": ts,
+                "tool": "WebFetch", "target": target, "result": "succeeded", "changes": None, "reads_recorded": True,
+                "outside_sandbox": None, "fully_known": True, "unknown_reasons": [], "context_tokens_estimate": None}
+        return self.event("hop_steps", {
+            "complete": target is not None, "incomplete_reasons": [] if target else ["session_not_known"],
+            "step_count": 1 if target else 0, "not_fully_known_count": 0, "session_ids": [S1] if target else [],
+            "missing_session_ids": [], "watched_folders": None, "steps": [step] if target else [],
+        }, ts, hop=hop, source="transcript", fidelity="recorded" if target else "reconstructed")
+
     def hop_result(self, hop, ts, deliverable_ref=None):
         return self.event("hop_result", {
             "deliverable_ref": deliverable_ref, "sections_present": ["A"], "sections_missing": [],
             "self_critique_ref": None, "gaps": [], "acceptance": "pass", "validator": "v", "grounding": None,
+            "checks": [],
         }, ts, hop=hop, source="check")
 
     def correction(self, ts, before_ref=None):
-        return self.event("correction", {"what_was_wrong": "w", "how_found": "h", "claims_fixed": None,
-                                         "before_ref": before_ref, "after_ref": None, "cause": None}, ts)
+        return self.event("correction", {"what_was_wrong": "w", "how_found": "h", "unsupported_claims_fixed": None,
+                                         "deliverable_faults_fixed": None, "process_errors_fixed": None,
+                                         "before_ref": before_ref, "after_ref": None, "cause": None,
+                                         "fault_at": None, "needed_info_at": None}, ts)
 
     def write(self, live=None, rebuilt=None):
         if live is not None:
@@ -173,7 +187,7 @@ def validator():
 
 def real_shaped(env):
     """Live: reconstructed task_opened, a rule_change, three task-level gates.
-    Rebuilt: brief, hop_run (reconstructed) and hop_result for hops 1-3."""
+    Rebuilt: brief, hop_run and hop_steps (both reconstructed) and hop_result for hops 1-3."""
     live = [env.task_opened("2026-12-02T00:00:00Z"), env.rule_change("2026-12-10T02:09:36Z"),
             env.gate("2026-12-10T02:09:42Z"), env.gate("2026-12-10T02:13:39Z"),
             env.gate("2026-12-10T02:16:43Z")]
@@ -183,7 +197,7 @@ def real_shaped(env):
                                                ("2026-12-10T01:48:42Z", "2026-12-10T02:02:53.880Z")], start=1):
         brief_ref = env.ref(f"output/intermediate_outputs/{TOPIC}/brief_hop_{hop}.md", f"Brief {hop}\n".encode())
         report_ref = env.ref(f"output/intermediate_outputs/{TOPIC}/report_{hop}.md", f"Report {hop}\n".encode())
-        rebuilt += [env.brief(hop, brief_ts, brief_ref, report_ref), env.hop_run(hop, run_ts),
+        rebuilt += [env.brief(hop, brief_ts, brief_ref, report_ref), env.hop_run(hop, run_ts), env.hop_steps(hop, run_ts),
                     env.hop_result(hop, "2026-12-10T02:06:18Z", report_ref)]
     env.write(live, rebuilt)
     return live, rebuilt
@@ -198,7 +212,7 @@ def test_real_shaped_task_exports_every_event_in_time_order(run, env):
     code, out, err = run()
     assert code == 0, err
     events = env.events()
-    assert len(events) == len(live) + len(rebuilt) == 14
+    assert len(events) == len(live) + len(rebuilt) == 17
     stamps = [e["ts"] for e in events]
     assert events[0]["event"] == "task_opened"
     assert [e["event"] for e in events[1:4]] == ["brief", "brief", "hop_run"]
@@ -207,13 +221,13 @@ def test_real_shaped_task_exports_every_event_in_time_order(run, env):
     for event in events:
         assert list(validator().iter_errors(event)) == []
     manifest = env.manifest()
-    assert manifest["event_count"] == 14
-    assert manifest["events_by_type"] == {"brief": 3, "gate": 3, "hop_result": 3, "hop_run": 3,
+    assert manifest["event_count"] == 17
+    assert manifest["events_by_type"] == {"brief": 3, "gate": 3, "hop_result": 3, "hop_run": 3, "hop_steps": 3,
                                           "rule_change": 1, "task_opened": 1}
-    assert manifest["sources"] == {"trace_live": 5, "trace_rebuilt": 9}
+    assert manifest["sources"] == {"trace_live": 5, "trace_rebuilt": 12}
     assert {a["status"] for a in manifest["artifacts"]} == {"exported"}
     assert len(manifest["artifacts"]) == 6
-    assert "exported 14 event(s)" in out and "cross-check: not run" in out
+    assert "exported 17 event(s)" in out and "cross-check: not run" in out
 
 
 def test_same_ts_orders_by_hop_then_file_then_line(run, env):
@@ -294,10 +308,29 @@ def test_one_missing_file_is_skipped(run, env):
     assert env.manifest()["sources"] == {"trace_live": None, "trace_rebuilt": 1}
 
 
-def test_two_hop_runs_for_one_hop_warn(run, env):
-    env.write(rebuilt=[env.hop_run(1, "2026-12-09T10:00:00Z"), env.hop_run(1, "2026-12-09T10:00:01Z")])
+@pytest.mark.parametrize("name", ["hop_run", "hop_steps"])
+def test_two_events_of_one_type_for_one_hop_warn(run, env, name):
+    make = getattr(env, name)
+    env.write(rebuilt=[make(1, "2026-12-09T10:00:00Z"), make(1, "2026-12-09T10:00:01Z")])
     code, _, err = run()
-    assert code == 0 and "hop 1 has 2 hop_run events" in err
+    assert code == 0 and f"hop 1 has 2 {name} events" in err
+
+
+def test_an_event_of_another_schema_version_is_named_as_the_cause(run, env):
+    env.write([env.gate("2026-12-09T10:00:00Z"), {**env.gate("2026-12-09T10:00:01Z"), "schema_version": "0.1"}])
+    code, _, err = run()
+    assert code == 2 and "trace_live line 2: schema_version is not 0.2" in err
+    assert "1 of them events of another schema version than 0.2" in err and "failed 'const'" not in err
+    assert not env.bundle.exists()
+
+
+def test_a_step_list_is_exported_with_its_urls(run, env):
+    url = "https://example.org/a?<redacted-query>"
+    env.write(rebuilt=[env.hop_steps(1, "2026-12-09T10:00:00Z", target=url)])
+    code, _, err = run()
+    assert code == 0, err
+    (event,) = env.events()
+    assert event["data"]["steps"][0]["target"] == url and event["data"]["session_ids"] == [S1]
 
 
 # ---------------------------------------------------------------------------
@@ -497,7 +530,7 @@ def test_manifest_fields(run, env):
     env.write([env.gate("2026-12-09T10:00:00Z")])
     assert run()[0] == 0
     manifest = env.manifest()
-    assert manifest["bundle_format"] == 1 and manifest["schema_version"] == "0.1"
+    assert manifest["bundle_format"] == 1 and manifest["schema_version"] == "0.2"
     assert manifest["task_id"] == TASK and manifest["topic"] == TOPIC
     assert manifest["harness_commit"] == "abc123" and manifest["harness_dirty"] is True
     assert manifest["exported_at"].endswith("Z")
@@ -622,6 +655,15 @@ def test_cross_check_flags_unmatched_prompts(run, env):
     assert f"flag\t{S1}:5\tgate\t2026-12-09T10:04:00Z" in out
     assert "2 open flag(s), 0 dismissed" in out
     assert SECRET not in out + err + env.bundle_text()
+
+
+def test_cross_check_reads_live_files_of_older_versions(run, env):
+    live_for_cross_check(env)
+    other = env.repo / "output" / "intermediate_outputs" / "other" / "trace_live_2026-12-08-other.jsonl"
+    write_jsonl(other, [{**env.gate("2026-12-09T10:08:05Z", decision="revised"), "schema_version": "0.1"}])
+    orchestrator_transcript(env)
+    assert run("--orchestrator-session", S1)[0] == 0
+    assert [flag["id"] for flag in env.manifest()["cross_check"]["open_flags"]] == [f"{S1}:5", f"{S1}:7"]
 
 
 def test_dismissals(run, env):

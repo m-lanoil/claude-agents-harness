@@ -84,7 +84,7 @@ class Env:
         return n
 
     def save(self):
-        rows = self.rows or [{"type": "user", "message": {"content": SECRET}}]
+        rows = [*(self.rows or [{"type": "user", "message": {"content": SECRET}}]), {"type": "cost-state"}]
         (self.transcripts / f"{S1}.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
     def check(self, *sessions, now=SOON):

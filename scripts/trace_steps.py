@@ -27,6 +27,9 @@ Steps:
 
 Reasons why a list is not complete:
   step_not_fully_known          see the unknown_reasons of the steps
+  session_not_known             no session is named, or the caller knows that the names are not all
+  session_open                  a session has not ended: its transcript has no cost-state line after
+                                its last main-chain model reply, so more steps may follow
   missing_transcript            a session has no transcript
   missing_subagent_transcript   a call started a subagent whose transcript is not there
   unreadable_transcript         a transcript cannot be read or is empty
@@ -53,7 +56,9 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from capture_steps import COMMAND_TOOL, TOOL_USE_ID, below, join, read_records
-from summarize_transcripts import SESSION_ID, UTC_TS, compactions, identifier, main_replies, read_jsonl
+from summarize_transcripts import (
+    SESSION_ID, UTC_TS, compactions, identifier, is_open, main_replies, read_jsonl,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCS = "mcp__docs_fetcher__"
@@ -85,21 +90,24 @@ REDACTED_URL = "<redacted-url>"
 REDACTED_QUERY = "<redacted-query>"
 USER_REJECTED = "user-rejected"
 CODE = re.compile(r"[a-z][a-z0-9_]{0,39}")
-LIST_REASONS = ("step_not_fully_known", "missing_transcript", "missing_subagent_transcript",
-                "unreadable_transcript", "unreadable_line", "malformed_call", "copies_differ",
+LIST_REASONS = ("step_not_fully_known", "session_not_known", "session_open", "missing_transcript",
+                "missing_subagent_transcript", "unreadable_transcript", "unreadable_line", "malformed_call", "copies_differ",
                 "unreadable_records", "record_without_call")
 CREDITED = ("added", "changed", "deleted", "generated")
 BEGINNING = datetime.fromtimestamp(0, tz=timezone.utc)
 
 
 class Run:
-    """step_list and context as in the contract, and calls: {tool_use_id: call} with the inputs and
-    results, for checks. calls holds contents and must never be written out."""
+    """step_list and context as in the contract, and what they were made from: calls, {tool_use_id:
+    call} with the inputs and results, and transcripts, {session id: (rows of its own transcript,
+    [rows of each subagent's])} of the sessions read. Those two hold contents and must never be
+    written out."""
 
-    def __init__(self, step_list, context, calls):
+    def __init__(self, step_list, context, calls, transcripts):
         self.step_list = step_list
         self.context = context
         self.calls = calls
+        self.transcripts = transcripts
 
 
 def moment(ts):
@@ -539,10 +547,13 @@ def make_step(call, session_id, records, repo_root, folders):
             "fully_known": not reasons, "unknown_reasons": reasons, "context_tokens_estimate": call["estimate"]}
 
 
-def build(session_ids, transcript_folders, repo_root, watched=None, window_tokens=None):
+def build(session_ids, transcript_folders, repo_root, watched=None, window_tokens=None, sessions_known=True):
     """The Run of these sessions. transcript_folders: the folders that may hold their transcripts.
-    watched: {name: folder} for folders outside the repo whose paths may be written."""
-    reasons, missing, steps, sessions, all_calls, all_records = [], [], [], [], {}, []
+    watched: {name: folder} for folders outside the repo whose paths may be written. sessions_known:
+    False if the run may have had a session that is not in session_ids."""
+    reasons, missing, steps, sessions, all_calls, all_records, transcripts = [], [], [], [], {}, [], {}
+    if not session_ids or not sessions_known:
+        reasons.append("session_not_known")
     for session_id in session_ids:
         copies = copies_of(session_id, transcript_folders)
         if not copies:
@@ -563,11 +574,15 @@ def build(session_ids, transcript_folders, repo_root, watched=None, window_token
         folders = {name: folder for name, folder in (watched or {}).items() if name in names}
 
         rows = read_rows(copies[0], reasons)
+        if rows and is_open(rows):
+            reasons.append("session_open")
+        transcripts[session_id] = (rows, [])
         calls = read_calls(rows, False, reasons)
         replies = add_estimates(rows, calls, False)
         files = subagent_files(copies)
         for path in files.values():
             subagent_rows = read_rows(path, reasons)
+            transcripts[session_id][1].append(subagent_rows)
             subagent_calls = read_calls(subagent_rows, True, reasons)
             add_estimates(subagent_rows, subagent_calls, True)
             calls = {**subagent_calls, **calls}
@@ -593,7 +608,7 @@ def build(session_ids, transcript_folders, repo_root, watched=None, window_token
     step_list = {"complete": not reasons, "incomplete_reasons": reasons, "step_count": len(steps),
                  "not_fully_known_count": unknown, "session_ids": list(session_ids),
                  "missing_session_ids": missing, "watched_folders": common_folders(all_records), "steps": steps}
-    return Run(step_list, {"sessions": sessions} if sessions else None, all_calls)
+    return Run(step_list, {"sessions": sessions} if sessions else None, all_calls, transcripts)
 
 
 # ---------------------------------------------------------------------------
@@ -669,6 +684,7 @@ def self_check(step_list, context):
         (step_list["complete"] == (not reasons), "complete does not agree with incomplete_reasons"),
         (("step_not_fully_known" in reasons) == bool(unknown), "incomplete_reasons does not agree with the steps"),
         (("missing_transcript" in reasons) == bool(missing), "incomplete_reasons does not agree with the sessions"),
+        (bool(session_ids) or "session_not_known" in reasons, "no session is named, but no reason says so"),
         (all(step["fully_known"] == (not step["unknown_reasons"]) for step in steps),
          "fully_known does not agree with unknown_reasons"),
         (all(reason in LIST_REASONS for reason in reasons), "an incomplete reason is no known code"),

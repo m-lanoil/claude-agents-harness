@@ -12,10 +12,12 @@ pytest.importorskip("jsonschema.validators")
 
 SCRIPT_DIR = Path(__file__).resolve().parent.parent
 REPO = SCRIPT_DIR.parent
-SCHEMA = REPO / "contracts" / "trace.v0.1.schema.json"
+SCHEMA = REPO / "contracts" / "trace.v0.2.schema.json"
 TEMPLATE = REPO / "logs" / "TRACK_RECORD_TEMPLATE.md"
 SECRET = "SECRET-CELL-7f3a"
 TASK = "2026-12-09-example-task"
+SESSION = "11111111-1111-4111-8111-111111111111"
+COUNT_COLUMNS = ("Unsupported claims fixed", "Deliverable faults fixed", "Process errors fixed")
 UUID_RE = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 
 
@@ -75,7 +77,7 @@ def test_gate_event_header_is_filled_and_appended(run, repo):
     code, out, _ = run("gate", "--gate", "routing prompt", "--decision", "approved", "--hop", "2")
     assert code == 0 and "appended gate" in out
     (event,) = live_events(repo)
-    assert event["schema_version"] == "0.1"
+    assert event["schema_version"] == "0.2"
     assert re.fullmatch(UUID_RE, event["event_id"])
     assert event["harness_commit"] == "abc123" and event["harness_dirty"] is True
     assert event["event"] == "gate" and event["hop"] == 2 and event["source"] == "owner"
@@ -123,13 +125,57 @@ def test_correction_refs_are_path_and_sha256(run, repo):
     before.write_text("old\n", encoding="utf-8")
     after.write_text("new\n", encoding="utf-8")
     code, _, _ = run("correction", "--what-was-wrong", "w", "--how-found", "own reading",
-                     "--claims-fixed", "2", "--before", str(before), "--after", str(after), "--hop", "1")
+                     "--unsupported-claims-fixed", "2", "--process-errors-fixed", "0",
+                     "--before", str(before), "--after", str(after), "--hop", "1")
     assert code == 0
     (event,) = live_events(repo)
     assert event["data"]["before_ref"] == {
         "path": "output/draft_v1.md", "sha256": hashlib.sha256(b"old\n").hexdigest()}
     assert event["data"]["after_ref"]["path"] == "output/draft_v2.md"
-    assert event["data"]["claims_fixed"] == 2 and event["data"]["cause"] is None
+    assert "claims_fixed" not in event["data"] and event["data"]["cause"] is None
+    assert [event["data"][field] for field in ("unsupported_claims_fixed", "deliverable_faults_fixed",
+                                               "process_errors_fixed")] == [2, None, 0]
+    assert event["data"]["fault_at"] is None and event["data"]["needed_info_at"] is None
+    assert list(validator().iter_errors(event)) == []
+
+
+def test_correction_names_places(run, repo):
+    code, _, err = run("correction", "--what-was-wrong", "w", "--how-found", "h", "--fault-at", f"{SESSION},reply=4,step=7",
+                       "--needed-info-at", SESSION)
+    assert code == 0, err
+    (event,) = live_events(repo)
+    assert event["data"]["fault_at"] == {"session_id": SESSION, "reply": 4, "step": 7}
+    assert event["data"]["needed_info_at"] == {"session_id": SESSION, "reply": None, "step": None}
+    assert list(validator().iter_errors(event)) == []
+
+
+def test_a_place_can_have_a_step_without_a_reply(te):
+    assert te.place(f"{SESSION},step=3") == {"session_id": SESSION, "reply": None, "step": 3}
+
+
+@pytest.mark.parametrize("extra", [
+    ("--claims-fixed", "2"),
+    ("--unsupported-claims-fixed", "1-3"),
+    ("--unsupported-claims-fixed", "-1"),
+    ("--fault-at", "a b"),
+    ("--fault-at", f"{SESSION},reply=0"),
+    ("--fault-at", f"{SESSION},step=2,reply=1"),
+    ("--needed-info-at", f"{SESSION},4"),
+])
+def test_bad_correction_options_exit_2(run, repo, extra):
+    assert run("correction", "--what-was-wrong", "w", "--how-found", "h", *extra)[0] == 2
+    assert live_events(repo) == []
+
+
+@pytest.mark.parametrize("version", ["0.1", None])
+def test_a_live_file_of_another_version_is_left_alone(run, repo, version):
+    path = repo / "output" / "intermediate_outputs" / "topic_x" / f"trace_live_{TASK}.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"schema_version": version, "event": "gate"}) + "\n", encoding="utf-8")
+    before = path.read_bytes()
+    code, _, err = run("gate", "--gate", "g", "--decision", "approved")
+    assert code == 2 and "another schema version" in err and "nothing written" in err
+    assert path.read_bytes() == before
 
 
 def test_correction_missing_file_exits_2(run, repo):
@@ -257,17 +303,18 @@ def test_git_failure_is_a_stop(te, monkeypatch, error):
 def row(**overrides):
     cells = {
         "Date": "2026-12-09", "Task type": "tool extension (trace capture)", "Worker chain": "developer",
-        "Baseline": "by hand", "Baseline estimate": "60-120 (as of 2026-12-01)", "Claims fixed": "1-3",
+        "Baseline": "by hand", "Baseline estimate": "60-120 (as of 2026-12-01)", "Claims fixed": "see split",
         "How found": "own reading", "Used as deliverable": "yes", "Human touchpoints": "acceptance 1",
         "Handed off": "most", "Extension needed": "no", "Recurrence": "no", "Error cost": "low",
         "Owner time": "15 (estimate)", "Eval result": "n/a (eligible, not due)", "Harness issues": "none",
+        "Unsupported claims fixed": "2", "Deliverable faults fixed": "0", "Process errors fixed": "not recorded",
     }
     cells.update(overrides)
     return "| " + " | ".join(cells.values()) + " |"
 
 
-def write_log(repo, *rows, header="| Date | Renamed by owner | x | x | x | x | x | x | x | x | x | x | x | x | x | x |"):
-    lines = ["# My log", "", header, "|" + "---|" * 16, *rows]
+def write_log(repo, *rows, header="| Date | Renamed by owner |" + " x |" * 17):
+    lines = ["# My log", "", header, "|" + "---|" * 19, *rows]
     path = repo / "TRACK_RECORD.md"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
@@ -282,7 +329,8 @@ def test_outcome_from_row(run, repo):
     assert event["data"] == {
         "date": "2026-12-09", "task_type": "tool extension (trace capture)", "worker_chain": "developer",
         "baseline": "by hand", "baseline_estimate": "60-120", "baseline_estimate_note": "as of 2026-12-01",
-        "claims_fixed": "1-3", "how_found": "own reading", "used_as_deliverable": "yes",
+        "unsupported_claims_fixed": 2, "deliverable_faults_fixed": 0, "process_errors_fixed": None,
+        "how_found": "own reading", "used_as_deliverable": "yes",
         "human_touchpoints": "acceptance 1", "handed_off": "most", "extension_needed": "no",
         "recurrence": "no", "error_cost": "low", "owner_time_min_estimate": 15,
         "owner_time_note": "estimate", "eval_result": "n/a (eligible, not due)", "harness_issues": "none",
@@ -319,18 +367,28 @@ def test_bad_estimate_names_the_column_not_the_cell(te, cell):
     assert not cell or cell not in message
 
 
-@pytest.mark.parametrize("cell, value", [("0", 0), ("1", 1), ("2", 2), ("1-3", "1-3"), ("4+", "4+"), ("12", 12)])
-def test_claims_fixed_forms(te, cell, value):
-    assert te.parse_claims_fixed(cell, "Claims fixed") == value
+@pytest.mark.parametrize("cell, value", [("0", 0), ("2", 2), ("12", 12), ("not recorded", None), ("Not recorded", None)])
+def test_count_forms(te, cell, value):
+    assert te.parse_count(cell, COUNT_COLUMNS[0]) == value
 
 
-@pytest.mark.parametrize("cell", ["", "some", "1-3 (approx)", "-1", "4 +", "not recorded", SECRET])
-def test_bad_claims_fixed_exits_2_without_the_cell(run, repo, cell):
-    log = write_log(repo, row(**{"Claims fixed": cell}))
+@pytest.mark.parametrize("cell", ["", "some", "1-3", "4+", "2 (approx)", "-1", "see split", SECRET])
+@pytest.mark.parametrize("column", COUNT_COLUMNS)
+def test_a_bad_count_exits_2_without_the_cell(run, repo, column, cell):
+    log = write_log(repo, row(**{column: cell}))
     code, out, err = run("outcome", "--track-record", str(log), "--line", "5")
-    assert code == 2 and "'Claims fixed'" in err
+    assert code == 2 and f"'{column}'" in err
     assert SECRET not in err + out
     assert live_events(repo) == []
+
+
+@pytest.mark.parametrize("cell", ["1-3", "4+", "2", "", SECRET])
+def test_the_old_claims_fixed_cell_is_not_read(run, repo, cell):
+    log = write_log(repo, row(**{"Claims fixed": cell}))
+    code, out, err = run("outcome", "--track-record", str(log), "--line", "5")
+    assert code == 0, err
+    (event,) = live_events(repo)
+    assert "claims_fixed" not in event["data"] and SECRET not in json.dumps(event) + out + err
 
 
 def test_bad_estimate_in_row_exits_2_without_any_cell_text(run, repo):
@@ -344,7 +402,7 @@ def test_bad_estimate_in_row_exits_2_without_any_cell_text(run, repo):
 def test_wrong_column_count_exits_2(run, repo, line):
     log = write_log(repo, line)
     code, out, err = run("outcome", "--track-record", str(log), "--line", "5")
-    assert code == 2 and "columns" in err and "16" in err
+    assert code == 2 and "columns" in err and "19" in err
     assert SECRET not in err + out
 
 
@@ -384,8 +442,20 @@ def test_template_with_an_unknown_column_exits_2(run, repo):
     assert code == 2 and "Repeats" in err
 
 
-def test_template_has_the_sixteen_known_columns(te):
-    assert te.template_columns(TEMPLATE) == list(te.OUTCOME_COLUMNS)
+def test_template_has_the_nineteen_known_columns_with_the_new_ones_last(te):
+    columns = te.template_columns(TEMPLATE)
+    assert columns == list(te.OUTCOME_COLUMNS) and len(columns) == 19
+    assert columns[5] == "Claims fixed" and tuple(columns[16:]) == COUNT_COLUMNS
+
+
+def test_a_row_from_before_the_split_needs_the_new_cells(te, run, repo):
+    old = row().rsplit(" | ", 3)[0] + " |"
+    log = write_log(repo, old, old + " not recorded | not recorded | not recorded |")
+    code, _, err = run("outcome", "--track-record", str(log), "--line", "5")
+    assert code == 2 and "16 columns" in err
+    assert run("outcome", "--track-record", str(log), "--line", "6")[0] == 0
+    (event,) = live_events(repo)
+    assert [event["data"][field] for field in te.COUNT_FIELDS] == [None, None, None]
 
 
 def test_invalid_outcome_event_withholds_values(run, repo):

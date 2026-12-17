@@ -8,22 +8,31 @@ Events and their options:
   task_opened  --goal --consumer --task-type [--baseline] [--baseline-estimate] [--planned-chain ...]
                [--eval-sampled true|false]
   gate         --gate --decision approved|revised|rejected [--note]
-  correction   --what-was-wrong --how-found [--claims-fixed <n>] [--before <file>] [--after <file>] [--cause]
+  correction   --what-was-wrong --how-found [--unsupported-claims-fixed <n>]
+               [--deliverable-faults-fixed <n>] [--process-errors-fixed <n>]
+               [--before <file>] [--after <file>] [--cause] [--fault-at <place>] [--needed-info-at <place>]
   rule_change  --file <path> [--file ...] [--commit] [--worker-updates-entry] [--triggered-by-event]
   outcome      --track-record <file> --line <n> [--template <file>]
   archived     --archive-path <path> --reason <text>
-Exit codes: 0 event appended, 2 bad invocation or invalid event (nothing written).
+Exit codes: 0 event appended, 2 bad invocation, invalid event, or a trace file that holds an event
+of another schema version (nothing written).
 
 The header is filled here: event_id (a random UUID), ts (now, unless --ts), harness_commit
 (git rev-parse --verify HEAD), harness_dirty (git status --porcelain prints anything) and
-schema_version. The event is validated against contracts/trace.v0.1.schema.json before it is
+schema_version. The event is validated against contracts/trace.v0.2.schema.json before it is
 appended, and its ts must be a time datetime.fromisoformat reads with an offset (as
 export_trace.py reads it); an invalid event is printed with its errors and not written.
+
+correction: a count that is left out is null (not recorded). A <place> is
+<session id>[,reply=<n>][,step=<n>]: the number of a point in that session's context, and of a step
+in the step list that covers the session. Give --fault-at where the fault was made, and
+--needed-info-at where the information was that would have prevented it.
 
 outcome reads one row of the owner's track-record log. The column names come from the header
 row of logs/TRACK_RECORD_TEMPLATE.md, never from the log. "Baseline estimate" and "Owner time"
 take an integer, an N-M range or n/a, optionally followed by one parenthetical, which goes to the
-matching *_note field; "not recorded" gives null. "Claims fixed" takes an integer, 1-3 or 4+.
+matching *_note field; "not recorded" gives null. The three "... fixed" counts at the end of the row
+take an integer or "not recorded" (null). "Claims fixed", the column they replaced, is not read.
 Errors in a row name the column and never repeat the cell text; an invalid outcome event is
 printed with its values withheld.
 *_ref values are the file's path relative to the repo root and the sha256 of its bytes now.
@@ -40,12 +49,13 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = "0.1"
+SCHEMA_VERSION = "0.2"
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SCHEMA_PATH = Path("contracts") / "trace.v0.1.schema.json"
+SCHEMA_PATH = Path("contracts") / "trace.v0.2.schema.json"
 TEMPLATE_PATH = Path("logs") / "TRACK_RECORD_TEMPLATE.md"
 TASK_ID = r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9]+(-[a-z0-9]+)*"
 TOPIC = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}"
+PLACE = r"([A-Za-z0-9-]{1,64})(?:,reply=([1-9][0-9]*))?(?:,step=([1-9][0-9]*))?"
 REDACTED_PATH = "<redacted-path>"
 EVENTS = ("task_opened", "gate", "correction", "rule_change", "outcome", "archived")
 DEFAULT_SOURCE = {
@@ -57,14 +67,15 @@ DEFAULT_SOURCE = {
     "archived": "orchestrator",
 }
 
-# Track-record template column -> outcome field. Estimate columns also fill a note field.
+# Track-record template column -> outcome field, None for a column that is not read. Estimate
+# columns also fill a note field.
 OUTCOME_COLUMNS = {
     "Date": "date",
     "Task type": "task_type",
     "Worker chain": "worker_chain",
     "Baseline": "baseline",
     "Baseline estimate": "baseline_estimate",
-    "Claims fixed": "claims_fixed",
+    "Claims fixed": None,
     "How found": "how_found",
     "Used as deliverable": "used_as_deliverable",
     "Human touchpoints": "human_touchpoints",
@@ -75,15 +86,18 @@ OUTCOME_COLUMNS = {
     "Owner time": "owner_time_min_estimate",
     "Eval result": "eval_result",
     "Harness issues": "harness_issues",
+    "Unsupported claims fixed": "unsupported_claims_fixed",
+    "Deliverable faults fixed": "deliverable_faults_fixed",
+    "Process errors fixed": "process_errors_fixed",
 }
+COUNT_FIELDS = ("unsupported_claims_fixed", "deliverable_faults_fixed", "process_errors_fixed")
 ESTIMATE_NOTES = {"Baseline estimate": "baseline_estimate_note", "Owner time": "owner_time_note"}
 ESTIMATE = r"([0-9]+|[0-9]+-[0-9]+|n/a)(?:\s*\((.*)\))?"
 NOT_RECORDED = "not recorded"
-CLAIMS_BANDS = ("1-3", "4+")
 SEPARATOR_CELL = r":?-+:?"
 UNESCAPED_PIPE = r"(?<!\\)\|"
-# A line end of the track-record log. str.splitlines also splits at U+2028, U+2029, U+0085
-# and other characters, which would split a row and shift later line numbers.
+# A line end of the track-record log or a trace file. str.splitlines also splits at U+2028, U+2029, U+0085
+# and other characters, which would split a row or a JSON string and shift later line numbers.
 LINE_END = re.compile(r"\r\n|\r|\n")
 
 
@@ -172,14 +186,29 @@ def header(event, *, task_id, hop, mode, source, fidelity, ts, commit, dirty, ev
     }
 
 
-def load_validator(repo_root):
+def check_version(path):
+    """Raise Stop if the trace file at path holds an event of another schema version. A line that is
+    not a JSON object is no event and is left to the other checks."""
+    if not path.is_file():
+        return
+    for number, line in enumerate(LINE_END.split(path.read_text(encoding="utf-8")), start=1):
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict) and event.get("schema_version") != SCHEMA_VERSION:
+            raise Stop(f"line {number} of {path.name} is an event of another schema version than "
+                       f"{SCHEMA_VERSION}; one file holds one version, nothing written")
+
+
+def load_validator(repo_root, schema_path=SCHEMA_PATH):
     try:
         from jsonschema.validators import Draft202012Validator
     except ImportError:
         raise Stop("jsonschema is not installed; run with: uv run --with jsonschema python3 ...") from None
-    schema_file = Path(repo_root) / SCHEMA_PATH
+    schema_file = Path(repo_root) / schema_path
     if not schema_file.is_file():
-        raise Stop(f"schema not found at {SCHEMA_PATH.as_posix()} under the repo root")
+        raise Stop(f"schema not found at {schema_path.as_posix()} under the repo root")
     return Draft202012Validator(json.loads(schema_file.read_text(encoding="utf-8")))
 
 
@@ -269,13 +298,15 @@ def parse_estimate(cell, column):
     return (int(value) if re.fullmatch(r"[0-9]+", value) else value), note
 
 
-def parse_claims_fixed(cell, column):
+def parse_count(cell, column):
+    """The integer in a count cell, None if it is not recorded; raise Stop naming the column,
+    without the cell text."""
     text = cell.strip()
-    if re.fullmatch(r"[0-9]+", text):
-        return int(text)
-    if text in CLAIMS_BANDS:
-        return text
-    raise Stop(f"column '{column}': not an integer, 1-3 or 4+")
+    if text.lower() == NOT_RECORDED:
+        return None
+    if not re.fullmatch(r"[0-9]+", text):
+        raise Stop(f"column '{column}': not an integer or \"{NOT_RECORDED}\"")
+    return int(text)
 
 
 def outcome_from_row(template_path, track_record_path, line_number):
@@ -302,10 +333,12 @@ def outcome_from_row(template_path, track_record_path, line_number):
     data = {}
     for column, cell in zip(columns, cells):
         field = OUTCOME_COLUMNS[column]
+        if field is None:
+            continue
         if column in ESTIMATE_NOTES:
             data[field], data[ESTIMATE_NOTES[column]] = parse_estimate(cell, column)
-        elif field == "claims_fixed":
-            data[field] = parse_claims_fixed(cell, column)
+        elif field in COUNT_FIELDS:
+            data[field] = parse_count(cell, column)
         else:
             data[field] = cell
     return data
@@ -317,6 +350,15 @@ def outcome_from_row(template_path, track_record_path, line_number):
 
 def bool_or_none(value):
     return None if value is None else value == "true"
+
+
+def place(text):
+    """The place in a session that an option names, in the contract's form."""
+    match = re.fullmatch(PLACE, text)
+    if not match:
+        raise argparse.ArgumentTypeError("must be <session id>[,reply=<n>][,step=<n>], numbers from 1")
+    session_id, reply, step = match.groups()
+    return {"session_id": session_id, "reply": int(reply) if reply else None, "step": int(step) if step else None}
 
 
 def data_task_opened(args, repo_root):
@@ -351,10 +393,12 @@ def data_correction(args, repo_root):
     return {
         "what_was_wrong": args.what_was_wrong,
         "how_found": args.how_found,
-        "claims_fixed": args.claims_fixed,
+        **{field: getattr(args, field) for field in COUNT_FIELDS},
         "before_ref": refs["before"],
         "after_ref": refs["after"],
         "cause": args.cause,
+        "fault_at": args.fault_at,
+        "needed_info_at": args.needed_info_at,
     }
 
 
@@ -424,10 +468,14 @@ def build_parser():
     p = sub.add_parser("correction", parents=[common])
     p.add_argument("--what-was-wrong", required=True)
     p.add_argument("--how-found", required=True)
-    p.add_argument("--claims-fixed", type=int)
+    p.add_argument("--unsupported-claims-fixed", type=int, help="claims fixed that had no source or a wrong one")
+    p.add_argument("--deliverable-faults-fixed", type=int, help="bugs, wrong results and missing parts fixed")
+    p.add_argument("--process-errors-fixed", type=int, help="rules or steps not followed")
     p.add_argument("--before", help="file as it was before the correction")
     p.add_argument("--after", help="file as it is after the correction")
     p.add_argument("--cause")
+    p.add_argument("--fault-at", type=place, metavar="PLACE", help="<session id>[,reply=<n>][,step=<n>]")
+    p.add_argument("--needed-info-at", type=place, metavar="PLACE", help="the same form")
 
     p = sub.add_parser("rule_change", parents=[common])
     p.add_argument("--file", action="append", default=[], dest="files", help="changed file; repeat")
@@ -450,8 +498,10 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     repo_root = Path(args.repo_root)
+    target = trace_dir(repo_root, args.topic) / f"trace_live_{args.task_id}.jsonl"
     try:
         check_ids(args.task_id, args.topic)
+        check_version(target)
         data = BUILDERS[args.event](args, repo_root)
         validator = load_validator(repo_root)
         commit, dirty = git_state(repo_root)
@@ -477,7 +527,6 @@ def main(argv=None):
         report_invalid(event, errors, withhold_values=args.event == "outcome")
         sys.exit(2)
 
-    target = trace_dir(repo_root, args.topic) / f"trace_live_{args.task_id}.jsonl"
     target.parent.mkdir(parents=True, exist_ok=True)
     with target.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(event) + "\n")

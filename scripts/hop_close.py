@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild the brief, hop_run and hop_result trace events of one hop at hop close.
+"""Rebuild the brief, hop_run, hop_steps and hop_result trace events of one hop at hop close.
 
 Close a hop (writes output/intermediate_outputs/<topic>/trace_rebuilt_<task_id>.jsonl):
   uv run --with jsonschema python3 scripts/hop_close.py --topic <topic> --task-id <id> --hop <n>
@@ -16,7 +16,9 @@ Close a hop (writes output/intermediate_outputs/<topic>/trace_rebuilt_<task_id>.
 List candidate transcripts of a manual hop (prints metadata only, writes nothing):
   python3 scripts/hop_close.py --list-candidates --worker <name> --since <time> --until <time>
       [--projects-root <dir>] [--worker-dir <dir>]
-Exit codes: 0 done, 2 bad invocation, invalid event or unreadable trace file (nothing written).
+Exit codes: 0 done, also if the step list is not complete or a check did not pass (a warning says
+why); 2 bad invocation, invalid event, events that contradict each other, or a trace file that is
+unreadable or holds an event of another schema version (nothing written).
 
 Transcripts are looked up in the worker's folder under --projects-root (default
 ~/.claude/projects). The folder name is the worker directory's absolute path with every
@@ -24,24 +26,30 @@ character other than a letter or digit replaced by "-", matched case-insensitive
 observed convention, not a documented one). --transcripts-dir replaces that lookup.
 
 Events (event_id is a UUID derived from task id, hop and event name, so a rerun replaces the
-three events in place and never duplicates them; other lines of the file are kept as they are):
+four events in place and never duplicates them; other lines of the file are kept as they are):
 - brief: brief_ref and output_ref (the deliverable) are path + sha256 at hop close.
   fetch_budget is --fetch-budget, else the first line starting "Suggested fetch budget: <n>"
   in the brief, else its first "fetch budget: <n>", else null.
   ts is --brief-ts, else the first prompt time of the hop record (local time), else the brief
   file's modified time.
-- hop_run: the counting of summarize_transcripts.py over the hop's sessions. Coordinator mode
-  takes the sessions from the record's trace blocks, sets compacted from their precompact_count
-  (true if any is above 0, false if all are 0, else null) and warns on stderr when turns differs
-  from the sum of their num_turns. A record without trace blocks (made before they existed), a
-  result entry without a session id, no session at all, or a session without a transcript file
-  gives fidelity "reconstructed".
+- hop_run and hop_steps: read_sessions() over the hop's sessions. Coordinator mode takes the sessions
+  from the record's trace blocks, and warns on stderr when turns differs from the sum of their
+  num_turns, or the compactions from their precompact_count. A record without trace blocks (made
+  before they existed), a result entry without a session id, no session at all, or a session without
+  a transcript file gives fidelity "reconstructed".
+  hop_run has the figures of summarize_transcripts.py and the context of trace_steps.py. cost_usd,
+  duration_s and tokens are null if a session has not ended. compacted is true if a session was
+  compacted, false if none was, and null if that is not known because a transcript was not read.
+  hop_steps has the step list of trace_steps.py. It is not complete if a session is not known or has
+  not ended. Folders outside the repo are named as in the --root and --optional-root options of the
+  capture hook, read from the settings in the worker's folder.
 - hop_result: the section scan of coordinator/acceptance.py (case-insensitive substring of the
   deliverable's text). acceptance is "pass" when the deliverable exists and no section is
   missing, else "fail", unless --acceptance is given. gaps come from the last result entry of
-  the record (coordinator) plus --gap. self_critique_ref is --self-critique, else the hop record
+  the record (coordinator) plus --gap, each text once. self_critique_ref is --self-critique, else the hop record
   (coordinator), else the deliverable if its text mentions "self-critique". grounding is null
-  unless --grounding gives the three counts.
+  unless --grounding gives the three counts. checks has the result of check_source_registration.py;
+  run the hop close within 24 hours of the hop, or that check can become "unknown".
 """
 import argparse
 import json
@@ -51,9 +59,12 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+import capture_steps
+import check_source_registration as registration
 import doc_text
 import summarize_transcripts as summary
 import trace_event as trace
+import trace_steps
 from trace_event import Stop
 
 TRACE_LABEL = "Trace fields (JSON):"
@@ -72,6 +83,12 @@ SESSION_ID = r"[A-Za-z0-9-]{1,64}"
 WORKER = r"[a-z0-9_-]{1,40}"
 DEFAULT_VALIDATOR = "section scan (hop_close.py)"
 TRACE_KEYS = ("session_id", "num_turns", "precompact_count")
+REGISTRY_DIR = Path("servers") / "docs_fetcher"
+SETTINGS_FILES = ("settings.local.json", "settings.json")
+CAPTURE_SCRIPT = "capture_steps.py"
+PROJECT_DIR = "${CLAUDE_PROJECT_DIR}"
+# Reasons of a step list that also leave it open whether a session was compacted.
+UNREAD = ("session_not_known", "missing_transcript", "unreadable_transcript")
 
 
 def warn(text):
@@ -200,6 +217,155 @@ def parse_time(text, flag, parser):
 
 
 # ---------------------------------------------------------------------------
+# Folders that the capture hook watches
+# ---------------------------------------------------------------------------
+
+def capture_options(settings):
+    """The options of every capture hook in a settings object, one list per hook."""
+    hooks = settings.get("hooks") if isinstance(settings, dict) else None
+    found = []
+    for groups in hooks.values() if isinstance(hooks, dict) else []:
+        for group in groups if isinstance(groups, list) else []:
+            handlers = group.get("hooks") if isinstance(group, dict) else None
+            for handler in handlers if isinstance(handlers, list) else []:
+                options = handler.get("args") if isinstance(handler, dict) else None
+                if not isinstance(options, list) or not all(isinstance(option, str) for option in options):
+                    continue
+                names = [Path(option).name for option in options]
+                if CAPTURE_SCRIPT in names:
+                    found.append(options[names.index(CAPTURE_SCRIPT) + 1:])
+    return found
+
+
+def watched_folders(session_dir, repo_root):
+    """{name: folder} of the folders outside the repo that the capture hook watches in sessions
+    started in session_dir, as its settings there say. The names are those of the capture records."""
+    required, optional = [], []
+    for name in SETTINGS_FILES:
+        path = Path(session_dir) / ".claude" / name
+        if not path.is_file():
+            continue
+        try:
+            settings = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            warn(f"{name} in the session's folder cannot be read; its watched folders are not known")
+            continue
+        for options in capture_options(settings):
+            options = [option.replace(PROJECT_DIR, str(session_dir)) for option in options]
+            args, _ = capture_steps.build_parser().parse_known_args(options)
+            required += args.root
+            optional += args.optional_root
+    if not required:
+        note("no capture hook in the settings of the session's folder; paths outside the repo are redacted")
+        return {}
+    # Every hook event repeats the same options, and Roots refuses a missing folder named twice.
+    required = list(dict.fromkeys(required))
+    optional = [text for text in dict.fromkeys(optional) if text not in required]
+    try:
+        roots = capture_steps.Roots(required, optional, [], repo_root)
+    except capture_steps.Skip as exc:
+        warn(f"the capture hook's folders cannot be used ({exc}); paths outside the repo are redacted")
+        return {}
+    return {name: folder for name, folder in roots.folders.items()
+            if capture_steps.below(folder, repo_root) is None}
+
+
+# ---------------------------------------------------------------------------
+# What the sessions of a run say
+# ---------------------------------------------------------------------------
+
+class SessionRun:
+    """The sessions of a hop, or one orchestrator session.
+
+    figures     the data of hop_run, with compacted and context
+    step_list   the data of hop_steps
+    calls       the tool calls with their inputs and results, for checks; never write them out
+    latest_ts   the time of the last dated line of the sessions' own transcripts, or None
+    notes       why a figure is null"""
+
+    def __init__(self, figures, step_list, calls, latest_ts, notes):
+        self.figures = figures
+        self.step_list = step_list
+        self.calls = calls
+        self.latest_ts = latest_ts
+        self.notes = notes
+
+
+def compacted_from(step_list, context):
+    """Whether a session was compacted; None if none is known to be and a transcript was not read."""
+    if any(session["compactions"] for session in (context or {"sessions": []})["sessions"]):
+        return True
+    return None if any(reason in UNREAD for reason in step_list["incomplete_reasons"]) else False
+
+
+def read_sessions(session_ids, folders, repo_root, watched=None, window_tokens=None, sessions_known=True):
+    """The SessionRun of these sessions. Figures, context and steps come from the same reading of the
+    transcripts, so a session that is still being written cannot make them differ.
+
+    folders: where the transcripts may be. watched: see watched_folders(). sessions_known: False if
+    the run may have had a session that is not in session_ids."""
+    run = trace_steps.build(session_ids, folders, repo_root, watched, window_tokens, sessions_known)
+    missing = list(run.step_list["missing_session_ids"])
+    tally = summary.Tally()
+    for rows, subagents in run.transcripts.values():
+        tally.add_file(rows)
+        for subagent_rows in subagents:
+            tally.add_subagent_file(subagent_rows)
+    if run.transcripts:
+        figures, notes = summary.summarise(tally, list(session_ids), missing, window_tokens)
+    else:
+        figures, notes = summary.empty_data(list(session_ids), missing), []
+    figures["context"] = run.context
+    figures["compacted"] = compacted_from(run.step_list, run.context)
+    return SessionRun(figures, run.step_list, run.calls, tally.latest_ts, notes)
+
+
+def check_registration(run, repo_root):
+    """The source registration check of a SessionRun, as it stands now."""
+    return registration.check(run.step_list, run.calls, repo_root / REGISTRY_DIR, repo_root,
+                              datetime.now(timezone.utc))
+
+
+def call_difference(figures, step_list):
+    """How tool_calls differs from the number of steps, or None. tool_calls is null if nothing was read."""
+    calls, steps = figures["tool_calls"], step_list["step_count"]
+    return None if (calls or 0) == steps else f"tool_calls is {calls}, but step_count is {steps}"
+
+
+def broken_rules(figures, step_list, checks):
+    """The rules of the contract that its schema cannot check and that a run's events break, as lines
+    without any content; [] if there is none. tool_calls is left to call_difference()."""
+    numbers = {step["n"] for step in step_list["steps"]}
+    named = {n for check in checks for part in (check, *check["items"]) for n in part["steps"]}
+    rules = [
+        (figures["session_ids"] == step_list["session_ids"], "session_ids differs between the figures and the step list"),
+        (figures["missing_session_ids"] == step_list["missing_session_ids"],
+         "missing_session_ids differs between the figures and the step list"),
+        (figures["compacted"] == compacted_from(step_list, figures["context"]),
+         "compacted does not agree with the compactions"),
+        (named <= numbers, "a check names a step that is not in the list"),
+    ]
+    return trace_steps.self_check(step_list, figures["context"]) + [text for holds, text in rules if not holds]
+
+
+def list_state(step_list):
+    """"complete", or "not complete" with the reasons."""
+    if step_list["complete"]:
+        return "complete"
+    text = f"not complete ({', '.join(step_list['incomplete_reasons'])})"
+    codes = dict.fromkeys(code for step in step_list["steps"] for code in step["unknown_reasons"])
+    if codes:
+        text += f"; {step_list['not_fully_known_count']} step(s) not fully known: {', '.join(codes)}"
+    return text
+
+
+def check_state(check):
+    """A check's result and reason, with the items that did not pass."""
+    items = [f"{item['item']} ({item['detail']})" for item in check["items"] if item["result"] in ("fail", "unknown")]
+    return f"{check['rule']}: {check['result']}. {check['reason']}" + (f" {'; '.join(items)}" if items else "")
+
+
+# ---------------------------------------------------------------------------
 # Events
 # ---------------------------------------------------------------------------
 
@@ -249,62 +415,45 @@ def hop_sessions(args, record):
     return ids, reasons
 
 
-def compacted_from(traces):
-    counts = [t["precompact_count"] for t in traces]
-    if any(c is not None and c > 0 for c in counts):
-        return True
-    if counts and all(c is not None for c in counts):
-        return False
-    return None
-
-
-def hop_run_event(args, record, folders, base):
-    session_ids, reasons = hop_sessions(args, record)
-    tally, missing, read = summary.Tally(), [], 0
-    for session_id in session_ids:
-        path = next((f / f"{session_id}.jsonl" for f in folders if (f / f"{session_id}.jsonl").is_file()), None)
-        if path is None:
-            missing.append(session_id)
-            note(f"session {session_id}: no transcript file found; fidelity is reconstructed")
-            continue
-        rows, bad = summary.read_jsonl(path)
-        if bad:
-            note(f"session {session_id}: {bad} line(s) not a JSON object, skipped")
-        tally.add_file(rows)
-        read += 1
-    if read:
-        data, notes = summary.summarise(tally, session_ids, missing, args.context_window)
-        for text in notes:
-            note(text)
-    else:
-        data = summary.empty_data(session_ids, missing)
-    for reason in reasons:
-        note(f"hop_run is reconstructed: {reason}")
-
+def compare_with_record(record, run):
+    """Warn if the transcripts and the hop record disagree on turns or compactions."""
     # An entry without a trace block counts as unknown on every field.
-    traces = [r["trace"] or dict.fromkeys(TRACE_KEYS) for r in record["results"]] if record else []
-    if record is None:
-        note("compacted is null: manual hops have no PreCompact count")
-    else:
-        data["compacted"] = compacted_from(traces)
-        if data["compacted"] is None:
-            note("compacted is null: a result entry has no precompact_count")
-        nums = [t["num_turns"] for t in traces]
-        if missing or not read or not nums:
-            note("turns not compared with num_turns: a session was not read or the record has no result entry")
-        elif any(n is None for n in nums):
-            note("turns not compared: a result entry has no num_turns")
-        elif data["turns"] != sum(nums):
-            warn(f"transcript turns {data['turns']} differs from num_turns {sum(nums)} "
-                 f"(sum over {len(nums)} result entr{'y' if len(nums) == 1 else 'ies'} of the hop record)")
+    traces = [result["trace"] or dict.fromkeys(TRACE_KEYS) for result in record["results"]]
+    figures = run.figures
+    nums = [fields["num_turns"] for fields in traces]
+    if figures["missing_session_ids"] or figures["turns"] is None or not nums:
+        note("turns not compared with num_turns: a session was not read or the record has no result entry")
+    elif None in nums:
+        note("turns not compared: a result entry has no num_turns")
+    elif figures["turns"] != sum(nums):
+        warn(f"transcript turns {figures['turns']} differs from num_turns {sum(nums)} "
+             f"(sum over {len(nums)} result entr{'y' if len(nums) == 1 else 'ies'} of the hop record)")
 
-    reconstructed = bool(missing or reasons)
-    event = trace.header("hop_run", source="transcript",
-                         fidelity="reconstructed" if reconstructed else "recorded",
-                         ts=tally.latest_ts or base["close_ts"], **base["header"],
-                         event_id=event_id(args.task_id, args.hop, "hop_run"))
-    event["data"] = data
-    return event
+    counts = [fields["precompact_count"] for fields in traces]
+    known = sum(count for count in counts if count is not None)
+    if figures["compacted"] is None or not counts:
+        note("compactions not compared with precompact_count: a session was not read or the record has no result entry")
+        return
+    found = sum(len(session["compactions"]) for session in figures["context"]["sessions"])
+    if known > found or (None not in counts and known != found):
+        warn(f"the transcripts show {found} compaction(s), but the hop record's precompact_count is {known}")
+
+
+def run_events(args, run, reasons, base):
+    """The hop_run and hop_steps events. reasons: why not every session of the hop is known."""
+    missing = run.step_list["missing_session_ids"]
+    for session_id in missing:
+        note(f"session {session_id}: no transcript file found; fidelity is reconstructed")
+    for reason in reasons:
+        note(f"hop_run and hop_steps are reconstructed: {reason}")
+    events = []
+    for name, data in (("hop_run", run.figures), ("hop_steps", run.step_list)):
+        event = trace.header(name, source="transcript", fidelity="reconstructed" if missing or reasons else "recorded",
+                             ts=run.latest_ts or base["close_ts"], **base["header"],
+                             event_id=event_id(args.task_id, args.hop, name))
+        event["data"] = data
+        events.append(event)
+    return events
 
 
 def section_scan(path, sections):
@@ -325,7 +474,7 @@ def section_scan(path, sections):
     return present, [s for s in sections if s.lower() not in text], text
 
 
-def hop_result_data(args, repo_root, record):
+def hop_result_data(args, repo_root, record, checks):
     present, missing, text = section_scan(args.deliverable, args.sections)
     if args.self_critique is not None:
         self_critique_ref = trace.file_ref(args.self_critique, repo_root)
@@ -354,10 +503,11 @@ def hop_result_data(args, repo_root, record):
         "sections_present": present,
         "sections_missing": missing,
         "self_critique_ref": self_critique_ref,
-        "gaps": gaps,
+        "gaps": list(dict.fromkeys(gaps)),
         "acceptance": acceptance,
         "validator": args.validator,
         "grounding": grounding,
+        "checks": checks,
     }
 
 
@@ -368,7 +518,9 @@ def hop_result_data(args, repo_root, record):
 def upsert(path, events):
     """Write events into the JSONL file at path: an event whose event_id is already there
     replaces that line in place; the others are appended. Returns the number replaced.
-    Raises Stop, writing nothing, if an existing line is not JSON."""
+    Raises Stop, writing nothing, if an existing line is not JSON or is an event of another schema
+    version."""
+    trace.check_version(path)
     existing = []
     if path.is_file():
         for number, line in enumerate(summary.split_lines(path.read_text(encoding="utf-8")), start=1):
@@ -403,7 +555,8 @@ def upsert(path, events):
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="hop_close.py",
-        description="Rebuild the brief, hop_run and hop_result events of one hop, or list candidate transcripts.",
+        description="Rebuild the brief, hop_run, hop_steps and hop_result events of one hop, or list candidate "
+                    "transcripts.",
     )
     parser.add_argument("--list-candidates", action="store_true",
                         help="list transcripts changed between --since and --until; write nothing")
@@ -438,11 +591,15 @@ def build_parser():
     return parser
 
 
-def worker_folders(args, repo_root):
-    if args.transcripts_dir:
-        return [Path(args.transcripts_dir)]
-    worker_dir = Path(args.worker_dir) if args.worker_dir else repo_root / "workers" / args.worker
-    folders = project_folders(args.projects_root, worker_dir.resolve())
+def worker_directory(args, repo_root):
+    return (Path(args.worker_dir) if args.worker_dir else repo_root / "workers" / args.worker).resolve()
+
+
+def transcript_folders(transcripts_dir, projects_root, session_dir):
+    """The folders that may hold the transcripts of sessions started in session_dir."""
+    if transcripts_dir:
+        return [Path(transcripts_dir)]
+    folders = project_folders(projects_root, session_dir)
     if not folders:
         note("no transcript folder for the worker directory under --projects-root")
     return folders
@@ -454,7 +611,7 @@ def run_list_candidates(args, parser, repo_root):
     since, until = parse_time(args.since, "--since", parser), parse_time(args.until, "--until", parser)
     if since > until:
         parser.error("--since is after --until")
-    folders = worker_folders(args, repo_root)
+    folders = transcript_folders(args.transcripts_dir, args.projects_root, worker_directory(args, repo_root))
     print("session_id\tmodified_utc\tsize_bytes\tmain_user_lines")
     for session_id, modified, size, users in list_candidates(folders, since, until):
         print(f"{session_id}\t{modified}\t{size}\t{users}")
@@ -488,7 +645,7 @@ def check_close_args(args, parser):
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    repo_root = Path(args.repo_root)
+    repo_root = Path(args.repo_root).resolve()
     if args.list_candidates:
         run_list_candidates(args, parser, repo_root)
     check_close_args(args, parser)
@@ -501,7 +658,8 @@ def main(argv=None):
         if args.hop_record:
             record = parse_hop_record(Path(args.hop_record).read_text(encoding="utf-8"))
         brief_text = Path(args.brief).read_text(encoding="utf-8", errors="replace")
-        folders = worker_folders(args, repo_root)
+        session_dir = worker_directory(args, repo_root)
+        folders = transcript_folders(args.transcripts_dir, args.projects_root, session_dir)
         base = {
             "close_ts": trace.utc_now(),
             "header": {"task_id": args.task_id, "hop": args.hop, "mode": args.mode,
@@ -513,13 +671,28 @@ def main(argv=None):
                              ts=brief_ts(args, record), **base["header"],
                              event_id=event_id(args.task_id, args.hop, "brief"))
         brief["data"] = brief_data(args, repo_root, brief_text)
-        hop_run = hop_run_event(args, record, folders, base)
+        session_ids, reasons = hop_sessions(args, record)
+        run = read_sessions(session_ids, folders, repo_root, watched_folders(session_dir, repo_root),
+                            args.context_window, sessions_known=not reasons)
+        checks = [check_registration(run, repo_root)]
+        broken = broken_rules(run.figures, run.step_list, checks)
+        difference = call_difference(run.figures, run.step_list)
+        if difference and "malformed_call" not in run.step_list["incomplete_reasons"]:
+            broken.append(difference)
+        if broken:
+            for text in broken:
+                print(f"broken rule: {text}", file=sys.stderr)
+            raise Stop("the events of the hop contradict each other; nothing written")
+        for text in run.notes:
+            note(text)
+        if record is not None:
+            compare_with_record(record, run)
         hop_result = trace.header("hop_result", source="check", fidelity="recorded",
                                   ts=base["close_ts"], **base["header"],
                                   event_id=event_id(args.task_id, args.hop, "hop_result"))
-        hop_result["data"] = hop_result_data(args, repo_root, record)
+        hop_result["data"] = hop_result_data(args, repo_root, record, checks)
 
-        events = [brief, hop_run, hop_result]
+        events = [brief, *run_events(args, run, reasons, base), hop_result]
         invalid = False
         for event in events:
             errors = trace.validation_errors(validator, event) + trace.ts_errors(event)
@@ -535,7 +708,12 @@ def main(argv=None):
         print(f"hop_close.py: error: {exc}", file=sys.stderr)
         sys.exit(2)
 
-    print(f"wrote brief, hop_run and hop_result ({replaced} replaced) to "
+    if not run.step_list["complete"]:
+        warn(f"the step list is {list_state(run.step_list)}")
+    for check in checks:
+        if check["result"] in ("fail", "unknown"):
+            warn(check_state(check))
+    print(f"wrote brief, hop_run, hop_steps and hop_result ({replaced} replaced) to "
           f"{trace.repo_relative(target, repo_root)}")
     sys.exit(0)
 

@@ -13,7 +13,8 @@ or a cleaning leftover (nothing written).
 
 Events: output/intermediate_outputs/<topic>/trace_live_<task_id>.jsonl and
 trace_rebuilt_<task_id>.jsonl are merged (a missing file is skipped; both missing stops).
-Every event is validated against the schema and must carry the task id. Events with the
+Every event is validated against the schema and must carry the task id. An event of another schema
+version than trace_event.py writes stops the export, and the error names that cause. Events with the
 same event_id are kept once; the same event_id with different content stops the export.
 Events are sorted by ts, then hop (task-level events first), then file (live first) and
 line. Each event is cleaned as clean_trace.py --kind event does, and validated again.
@@ -86,7 +87,8 @@ PLACEHOLDERS = (clean_trace.REDACTED_NAME, clean_trace.REDACTED_PATH)
 # is a word character, so no path starts right after it ("<redacted-name>/x" is not a path).
 PLACEHOLDER_PROBE = "<_"
 SOURCES = (("trace_live", "trace_live_{}.jsonl"), ("trace_rebuilt", "trace_rebuilt_{}.jsonl"))
-HOP_EVENTS = ("brief", "hop_run", "hop_result")
+# The events that a hop has once.
+HOP_EVENTS = ("brief", "hop_run", "hop_steps", "hop_result")
 
 
 def note(text):
@@ -142,7 +144,7 @@ def merge(sources, task_id, validator):
     """The events of sources [(label, path)], validated, deduplicated by event_id and sorted.
 
     Returns (events, {label: events read or None if there is no file})."""
-    seen, merged, problems, counts = {}, [], [], {}
+    seen, merged, problems, counts, other_version = {}, [], [], {}, 0
     for index, (label, path) in enumerate(sources):
         if not path.is_file():
             counts[label] = None
@@ -152,6 +154,10 @@ def merge(sources, task_id, validator):
         counts[label] = len(read)
         for number, event in read:
             where = f"{label} line {number}"
+            if event.get("schema_version") != trace.SCHEMA_VERSION:
+                problems.append(f"{where}: schema_version is not {trace.SCHEMA_VERSION}")
+                other_version += 1
+                continue
             errors = trace.validation_errors(validator, event)
             if errors:
                 problems += [f"{where}: {p}: failed '{keyword}'" for p, keyword, _ in errors]
@@ -178,7 +184,9 @@ def merge(sources, task_id, validator):
     if problems:
         for problem in problems:
             print(f"  {problem}", file=sys.stderr)
-        raise Stop(f"{len(problems)} problem(s) in the trace files; nothing exported")
+        cause = (f", {other_version} of them events of another schema version than {trace.SCHEMA_VERSION}"
+                 if other_version else "")
+        raise Stop(f"{len(problems)} problem(s) in the trace files{cause}; nothing exported")
     if not merged:
         raise Stop("the trace files hold no event")
     merged.sort(key=lambda item: item[0])
@@ -186,7 +194,7 @@ def merge(sources, task_id, validator):
 
 
 def warn_repeated_hop_events(events):
-    """Warn when one hop has two brief, hop_run or hop_result events (different event_ids)."""
+    """Warn when one hop has two events of a type in HOP_EVENTS (different event_ids)."""
     seen = {}
     for event in events:
         if event["event"] in HOP_EVENTS:

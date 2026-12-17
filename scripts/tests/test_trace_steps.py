@@ -19,6 +19,7 @@ S3 = "33333333-3333-4333-8333-333333333333"
 DOCS = "mcp__docs_fetcher__"
 EMPTY = {"added": [], "changed": [], "deleted": [], "generated": [], "uncredited": []}
 SHA = "a" * 64
+END = {"type": "cost-state", "totalCostUSD": 0.5, "totalDuration": 1000}
 
 
 def copied(value):
@@ -97,8 +98,9 @@ class Env:
         path.write_text("".join((row if isinstance(row, str) else json.dumps(row)) + "\n" for row in rows), encoding="utf-8")
         return path
 
-    def transcript(self, *rows, session=S1):
-        return self.write(self.transcripts / f"{session}.jsonl", rows)
+    def transcript(self, *rows, session=S1, ended=True):
+        """Write a session's transcript. Unless it is empty, the line that ends a session is added."""
+        return self.write(self.transcripts / f"{session}.jsonl", [*rows, END] if rows and ended else rows)
 
     def subagent(self, *rows, name="a1", tool_use_id=None, session=S1):
         path = self.write(self.transcripts / session / "subagents" / f"agent-{name}.jsonl", side(*rows))
@@ -385,6 +387,47 @@ def test_other_causes_in_the_main_transcript(env, rows, reasons):
     assert found["complete"] is False and found["incomplete_reasons"] == reasons
 
 
+def test_without_a_session_the_list_is_not_complete(env, ts):
+    run = ts.build([], [env.transcripts], env.repo)
+    assert (run.step_list["complete"], run.step_list["incomplete_reasons"]) == (False, ["session_not_known"])
+    assert run.context is None and ts.self_check(run.step_list, run.context) == []
+
+
+def test_a_session_that_the_caller_misses_makes_the_list_not_complete(env):
+    env.transcript(*READ)
+    found = env.build(sessions_known=False).step_list
+    assert found["incomplete_reasons"] == ["session_not_known"] and found["step_count"] == 1
+
+
+@pytest.mark.parametrize("rows, is_open", [
+    (READ, True),
+    ([*READ, END], False),
+    ([*READ, END, END], False),
+    ([*READ, END, reply("m2")], True),
+    ([*READ, END, *side(reply("m2"))], False),
+    ([*READ, END, reply("m2"), END], False),
+    ([prompt()], True),
+    ([prompt(), END], False),
+])
+def test_a_session_is_open_until_a_cost_line_follows_its_last_reply(env, rows, is_open):
+    env.transcript(*rows, ended=False)
+    assert env.build().step_list["incomplete_reasons"] == (["session_open"] if is_open else [])
+
+
+def test_a_reply_that_claude_code_wrote_does_not_open_a_session(env):
+    line = reply("m2")
+    line["message"]["model"] = "<synthetic>"
+    env.transcript(*READ, END, line, ended=False)
+    assert env.build().step_list["complete"] is True
+
+
+def test_the_run_keeps_the_rows_that_were_read(env):
+    env.transcript(*READ)
+    env.subagent(reply("s1"))
+    rows, subagents = env.build(S1, S3).transcripts[S1]
+    assert rows == [*READ, END] and subagents == [side(reply("s1"))]
+
+
 def test_an_undecodable_transcript(env):
     env.transcript().write_bytes(b"\xff\xfe" + SECRET.encode("utf-8"))
     assert env.build().step_list["incomplete_reasons"] == ["unreadable_transcript"]
@@ -427,10 +470,10 @@ def test_capture_records_that_do_not_fit(env):
 
 def test_copies_of_a_transcript(env, ts):
     first = env.transcript(*READ)
-    second = env.write(env.tmp / "projects" / "-two" / first.name, READ)
+    second = env.write(env.tmp / "projects" / "-two" / first.name, [*READ, END])
     folders = [first.parent, second.parent]
     assert ts.build([S1], folders, env.repo).step_list["complete"] is True
-    env.write(second, [*READ, reply("m2", use("t2")), result("t2")])
+    env.write(second, [*READ, reply("m2", use("t2")), result("t2"), END])
     os.utime(first, ns=(10**18, 10**18))
     found = ts.build([S1], folders, env.repo).step_list
     assert found["step_count"] == 2 and found["incomplete_reasons"] == ["copies_differ"]
@@ -602,6 +645,7 @@ def swapped_compactions(step_list, context):
     (broken_list(incomplete_reasons=["missing_transcript"]), "agree with the steps"),
     (broken_list(incomplete_reasons=["step_not_fully_known"]), "agree with the sessions"),
     (broken_list(incomplete_reasons=["step_not_fully_known", "missing_transcript", "odd"]), "no known code"),
+    (broken_list(session_ids=[]), "no session is named"),
     (broken_step(fully_known=False), "agree with unknown_reasons"),
     (broken_step(unknown_reasons=["two words"]), "is no code"),
     (broken_step(target="/home/x"), "cleaned form"),

@@ -1,53 +1,42 @@
-#!/usr/bin/env python3
-"""Summarise Claude Code session transcripts into one hop_run trace event.
+"""Read Claude Code session transcripts: run figures, model replies and compactions.
 
-Usage: python3 summarize_transcripts.py --transcripts-dir <dir> --session-id <id> [--session-id <id> ...]
-           --task-id <id> --hop <n> --mode manual|coordinator
-           --harness-commit <sha> --harness-dirty true|false
-           [--context-window <tokens>] [--ts <ISO 8601 UTC>]
-Prints one JSONL line, a schema_version 0.1 hop_run event, to stdout. Notes go to stderr.
-Exit codes: 0 event written, 2 bad invocation.
+A module without a command line. Tally and summarise() give the figures of a hop_run event of
+trace contract v0.2, for hop_close.py. main_replies(), compactions() and is_open() are also used by
+trace_steps.py and context_size.py. Standard library only.
 
-Each session is read from <dir>/<session-id>.jsonl. A session with no file is listed in
-missing_session_ids and makes the event fidelity "reconstructed"; it is not an error.
-Counts come from the sessions that were read; with none read they are null.
-
-Counting rules (the transcript format is undocumented; these follow the lines seen):
-- turns: "user" lines with isSidechain not true (prompts and tool results). This matched
-  the SDK's num_turns on the sessions inspected; the SDK does not document its unit.
-  subagent_turns: "user" lines with isSidechain true, the same unit; they do not add to turns.
+Counting rules (the transcript format is undocumented; these follow the lines seen). "All files"
+means a session's own transcript and those of its subagents; the other figures come from the
+session's own transcript only.
+- turns: "user" lines with isSidechain not true (prompts and tool results), without the summaries
+  that Claude Code inserts after a compaction (isCompactSummary). This matched the SDK's num_turns
+  on the sessions inspected; the SDK does not document its unit.
+  subagent_turns: the same for sidechain lines, in all files; they do not add to turns.
 - assistant_messages: distinct message.id values on main-chain "assistant" lines. One API
   message can span several assistant lines.
-- tokens: per model, from the modelUsage of the last cost-state line of each file, summed
-  across files; null unless every file read has one. Within a file cost-state is
-  cumulative (a resumed session appends to the same file), so it is never summed. A
-  resume or fork that writes a new file would carry earlier usage in two files; that
-  case is not detected.
-- tool_calls: distinct tool_use block ids; mcp_calls: those whose tool name starts "mcp__".
-- distinct_urls_fetched: distinct "url" values in tool_use inputs. The inputs themselves
-  are never written out.
+- cost_usd, duration_s and tokens: from the last cost-state line of each session's own transcript
+  (totalCostUSD; totalDuration, in ms; modelUsage, per model), summed across sessions. That line
+  is cumulative within a file (a resumed session appends to the same file), so it is never summed
+  there. They are null if a session is open: no cost-state line follows its last model reply. A
+  resume or fork that writes a new file would carry earlier usage in two files; that case is not
+  detected.
+- tool_calls: distinct tool_use block ids, in all files; mcp_calls: those whose tool name starts
+  "mcp__".
+- distinct_urls_fetched: distinct "url" values in tool_use inputs, in all files. The inputs
+  themselves are never written out.
+- models: in all files.
 - sandbox_violations: total length of sandboxViolations lists. permission_denials: lines
   whose permissionDecision.decision is anything other than "accept".
-- cost_usd and duration_s: from the same last cost-state line of each file (totalCostUSD,
-  totalDuration in ms), summed across files; null unless every file read has one.
 - peak_context_pct: largest input + cache-read + cache-creation tokens of one main-chain
-  assistant message (usage from its first line), as a percentage of --context-window;
-  null without it (transcripts carry no context window size).
+  assistant message (usage from its first line), as a percentage of the context window; null
+  without a window size (transcripts carry none).
 - stop_reasons: count of distinct main-chain messages per message.stop_reason.
-- compacted: always null in this event. compactions() below reads the markers, for other scripts.
-- ts: --ts if given, else the latest line timestamp read.
-- event_id: a UUID derived from task id, hop and session ids, so a rerun gives the same id.
+- compacted and context stay null here; hop_close.py sets them.
 Model names, versions, effort and stop reasons that do not look like short identifiers
 are written as "<unrecognised>".
 """
-import argparse
 import json
 import re
-import sys
-import uuid
-from pathlib import Path
 
-SCHEMA_VERSION = "0.1"
 SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 UTC_TS = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|\+00:00)")
 IDENTIFIER = re.compile(r"[\w.:\[\]-]{1,80}")
@@ -126,7 +115,7 @@ class Tally:
         self.costs = []
         self.durations = []
         self.token_maps = []
-        self.files_without_cost_state = 0
+        self.open_sessions = 0
         self.latest_ts = None
         self._anonymous = 0
 
@@ -138,19 +127,30 @@ class Tally:
         return f"{prefix}:#{self._anonymous}"
 
     def add_file(self, rows):
+        """Add the rows of a session's own transcript."""
         cost_state = None
         for line in rows:
             self.add_line(line)
             if line.get("type") == "cost-state":
                 cost_state = line
-        if cost_state is None:
-            self.files_without_cost_state += 1
+        if is_open(rows):
+            self.open_sessions += 1
             return
         cost = cost_state.get("totalCostUSD")
         duration = cost_state.get("totalDuration")
         self.costs.append(cost if is_number(cost) else None)
         self.durations.append(duration / 1000 if is_number(duration) else None)
         self.token_maps.append(model_tokens(cost_state.get("modelUsage")))
+
+    def add_subagent_file(self, rows):
+        """Add the rows of a subagent's transcript: its turns, models and tool calls."""
+        for line in rows:
+            message = line.get("message")
+            if line.get("type") == "user":
+                self.side_user_lines += line.get("isCompactSummary") is not True
+            elif line.get("type") == "assistant" and isinstance(message, dict):
+                self._add_model(message)
+                self._add_tool_calls(line, message)
 
     def add_line(self, line):
         version = line.get("version")
@@ -163,7 +163,9 @@ class Tally:
         if kind == "assistant" and isinstance(line.get("message"), dict):
             self._add_assistant(line, line["message"])
         elif kind == "user":
-            if line.get("isSidechain") is True:
+            if line.get("isCompactSummary") is True:
+                pass
+            elif line.get("isSidechain") is True:
                 self.side_user_lines += 1
             else:
                 self.main_user_lines += 1
@@ -183,9 +185,7 @@ class Tally:
         if not sidechain:
             self.main_messages.add(message_id)
 
-        model = message.get("model")
-        if isinstance(model, str):
-            self.models.add(identifier(model))
+        self._add_model(message)
         effort = line.get("effort")
         if isinstance(effort, str):
             self.efforts.add(identifier(effort))
@@ -200,7 +200,14 @@ class Tally:
         stop = message.get("stop_reason")
         if not sidechain and isinstance(stop, str):
             self.stop_reasons[message_id] = identifier(stop)
+        self._add_tool_calls(line, message)
 
+    def _add_model(self, message):
+        model = message.get("model")
+        if isinstance(model, str):
+            self.models.add(identifier(model))
+
+    def _add_tool_calls(self, line, message):
         content = message.get("content")
         if not isinstance(content, list):
             return
@@ -221,7 +228,7 @@ class Tally:
                     self.urls.add(url)
 
     def tokens(self):
-        if self.files_without_cost_state or not self.token_maps or any(m is None for m in self.token_maps):
+        if self.open_sessions or not self.token_maps or any(m is None for m in self.token_maps):
             return None
         totals = {}
         for token_map in self.token_maps:
@@ -239,7 +246,7 @@ class Tally:
         return dict(sorted(counts.items()))
 
     def total(self, values):
-        if self.files_without_cost_state or not values or any(v is None for v in values):
+        if self.open_sessions or not values or any(v is None for v in values):
             return None
         return sum(values)
 
@@ -260,22 +267,41 @@ def model_tokens(model_usage):
     return result
 
 
+def reply_message(line):
+    """The message of a line that belongs to a main-chain model reply, else None. Assistant lines
+    that Claude Code wrote itself are no model replies."""
+    message = line.get("message")
+    if line.get("type") != "assistant" or line.get("isSidechain") is True or not isinstance(message, dict):
+        return None
+    return None if message.get("model") == SYNTHETIC_MODEL else message
+
+
+def is_open(rows):
+    """Whether a session has not ended: no cost-state line follows its last main-chain model reply."""
+    last_reply = last_cost_state = -1
+    for index, line in enumerate(rows):
+        if line.get("type") == "cost-state":
+            last_cost_state = index
+        elif reply_message(line) is not None:
+            last_reply = index
+    return last_cost_state <= last_reply
+
+
 def main_replies(rows):
     """[{n, model, context_tokens, output_tokens, ts, message_id, index}] of a session's main-chain
     model replies, in order, n from 1.
 
     Lines with the same message.id are one reply; a line without one is a reply of its own.
-    Assistant lines that Claude Code wrote itself are no model replies and are left out.
     The values are those of the reply's first line, and index is that line's position in rows.
     context_tokens is input + cache read + cache creation. A value that is missing or malformed
     is null."""
     replies, seen = [], set()
     for index, line in enumerate(rows):
-        message = line.get("message")
-        if line.get("type") != "assistant" or line.get("isSidechain") is True or not isinstance(message, dict):
+        message = reply_message(line)
+        if message is None:
             continue
         model, message_id = message.get("model"), message.get("id")
-        if model == SYNTHETIC_MODEL or (isinstance(message_id, str) and message_id in seen):
+        if isinstance(message_id, str) and message_id in seen:
             continue
         if isinstance(message_id, str):
             seen.add(message_id)
@@ -325,6 +351,7 @@ def compactions(rows):
 
 
 def empty_data(session_ids, missing):
+    """The data of a hop_run event for which no transcript was read."""
     return {
         "session_ids": session_ids,
         "missing_session_ids": missing,
@@ -345,11 +372,12 @@ def empty_data(session_ids, missing):
         "compacted": None,
         "peak_context_pct": None,
         "stop_reasons": {},
+        "context": None,
     }
 
 
 def summarise(tally, session_ids, missing, context_window):
-    """Return (hop_run data, list of notes)."""
+    """(the data of a hop_run event without compacted and context, notes on figures that are null)."""
     notes = []
     data = empty_data(session_ids, missing)
     peak_pct = None
@@ -360,10 +388,10 @@ def summarise(tally, session_ids, missing, context_window):
             peak_pct = None
     elif tally.peak is not None:
         notes.append("peak_context_pct is null: pass --context-window to compute it")
-    if tally.files_without_cost_state:
+    if tally.open_sessions:
         notes.append(
-            f"cost_usd, duration_s and tokens are null: {tally.files_without_cost_state} "
-            "transcript(s) have no cost-state line"
+            f"cost_usd, duration_s and tokens are null: {tally.open_sessions} "
+            "transcript(s) have no cost-state line after the last model reply"
         )
     elif any(token_map is None for token_map in tally.token_maps):
         notes.append("tokens is null: a last cost-state line has no modelUsage object")
@@ -386,96 +414,3 @@ def summarise(tally, session_ids, missing, context_window):
         "stop_reasons": tally.stop_reason_counts(),
     })
     return data, notes
-
-
-def event_id(task_id, hop, session_ids):
-    name = f"trace-event:{task_id}:{hop}:hop_run:{','.join(session_ids)}"
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
-
-
-def parse_args(parser):
-    parser.add_argument("--transcripts-dir", required=True, help="folder holding <session-id>.jsonl files")
-    parser.add_argument("--session-id", required=True, action="append", dest="session_ids",
-                        help="a session of this hop; repeat for several")
-    parser.add_argument("--task-id", required=True)
-    parser.add_argument("--hop", required=True, type=int)
-    parser.add_argument("--mode", required=True, choices=["manual", "coordinator"])
-    parser.add_argument("--harness-commit", required=True)
-    parser.add_argument("--harness-dirty", required=True, choices=["true", "false"])
-    parser.add_argument("--context-window", type=int, help="context window size in tokens")
-    parser.add_argument("--ts", help="event time, ISO 8601 UTC; default: latest transcript timestamp")
-    args = parser.parse_args()
-
-    if not Path(args.transcripts_dir).is_dir():
-        parser.error("--transcripts-dir is not a directory")
-    for session_id in args.session_ids:
-        if not SESSION_ID.fullmatch(session_id):
-            parser.error("--session-id must be letters, digits and hyphens only")
-    if not args.task_id.strip():
-        parser.error("--task-id is empty")
-    if not args.harness_commit.strip():
-        parser.error("--harness-commit is empty")
-    if args.context_window is not None and args.context_window <= 0:
-        parser.error("--context-window must be a positive integer")
-    if args.ts is not None and not UTC_TS.fullmatch(args.ts):
-        parser.error("--ts must be ISO 8601 UTC, e.g. 2026-12-01T10:00:00Z")
-    return args
-
-
-def main():
-    parser = argparse.ArgumentParser(
-        prog="summarize_transcripts.py",
-        description="Turn Claude Code session transcripts into one hop_run trace event (stdout).",
-    )
-    args = parse_args(parser)
-
-    session_ids = list(dict.fromkeys(args.session_ids))
-    folder = Path(args.transcripts_dir)
-    tally = Tally()
-    missing, read = [], 0
-    notes = []
-    for session_id in session_ids:
-        path = folder / f"{session_id}.jsonl"
-        if not path.is_file():
-            missing.append(session_id)
-            notes.append(f"session {session_id}: no transcript file; fidelity is reconstructed")
-            continue
-        rows, bad = read_jsonl(path)
-        if bad:
-            notes.append(f"session {session_id}: {bad} line(s) not a JSON object, skipped")
-        tally.add_file(rows)
-        read += 1
-
-    if read:
-        data, summary_notes = summarise(tally, session_ids, missing, args.context_window)
-        notes.extend(summary_notes)
-    else:
-        data = empty_data(session_ids, missing)
-    notes.append("compacted is null: no compaction marker is read from transcripts")
-
-    ts = args.ts or tally.latest_ts
-    if ts is None:
-        parser.error("--ts is required when no transcript timestamp was read")
-
-    event = {
-        "schema_version": SCHEMA_VERSION,
-        "event_id": event_id(args.task_id, args.hop, session_ids),
-        "event": "hop_run",
-        "task_id": args.task_id,
-        "hop": args.hop,
-        "ts": ts,
-        "harness_commit": args.harness_commit,
-        "harness_dirty": args.harness_dirty == "true",
-        "mode": args.mode,
-        "source": "transcript",
-        "fidelity": "reconstructed" if missing else "recorded",
-        "data": data,
-    }
-    for note in notes:
-        print(f"note: {note}", file=sys.stderr)
-    print(json.dumps(event))
-    sys.exit(0)
-
-
-if __name__ == "__main__":
-    main()
