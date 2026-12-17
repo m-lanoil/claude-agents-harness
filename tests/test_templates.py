@@ -253,10 +253,14 @@ def test_step_capture_sees_every_tool_that_may_write_next_to_a_command(worker):
     assert "matcher" not in settings["hooks"]["PostToolBatch"][0]
 
 
-def test_content_runs_no_shell_command_outside_step_capture():
-    settings = worker_settings("content")
-    assert "Monitor" in settings["permissions"]["deny"]
-    assert settings["disableSkillShellExecution"] is True
+@pytest.mark.parametrize("worker", CAPTURED_WORKERS)
+def test_a_worker_with_a_shell_has_no_monitor(worker):
+    """Monitor runs shell commands that step capture does not see."""
+    assert "Monitor" in worker_settings(worker)["permissions"]["deny"]
+
+
+def test_content_skills_run_no_shell_command():
+    assert worker_settings("content")["disableSkillShellExecution"] is True
 
 
 def test_content_shell_can_read_source_files():

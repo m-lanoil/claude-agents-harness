@@ -3,7 +3,7 @@
 
 Usage: python3 scripts/trace_steps.py --session-id <id> [--session-id <id> ...]
            [--transcripts-dir <dir> | --projects-root <dir>] [--repo-root <dir>]
-           [--watched-folder <dir> ...] [--window-tokens <n>] [--json]
+           [--watched-folder <dir> ...] [--window-tokens <n>] [--skill-shell-off] [--json]
 Prints a summary, or with --json one object {"step_list", "context"}: the parts of those names in
 trace contract v0.2. Writes no file. Standard library only.
 Exit codes: 0 the step list is complete, 1 it is not complete, 2 bad input, 3 the result breaks a
@@ -33,11 +33,14 @@ Steps:
 A Skill call is fully known if all of this holds:
 - It is one of DOCUMENT_SKILLS.
 - The caller of build() says that the session's settings turn off shell commands in skills.
-  hop_close.py and export_trace.py do, this command line does not.
+  hop_close.py and export_trace.py read those settings. On this command line --skill-shell-off says so.
 - Nothing of the version that was loaded runs by itself, such as a hook, a monitor or a server. The
   transcript names its folder (SKILL_FOLDER), which is read now, not as it was in the session. Only
   what is listed in PLUGIN_PARTS, PLUGIN_KEYS and SKILL_KEYS passes, so anything new makes the step not
   fully known until it was looked at.
+- If the transcript only says that the skill is already loaded (ALREADY_LOADED), the folder is that of
+  the last earlier call in the same file that loaded this skill. It does not count if a skill of that
+  name was loaded from another folder in between.
 
 Reasons why a list is not complete:
   step_not_fully_known          see the unknown_reasons of the steps
@@ -85,6 +88,8 @@ SKILL_TOOL = "Skill"
 DOCUMENT_SKILLS = ("document-skills:pdf", "document-skills:docx", "document-skills:pptx", "document-skills:xlsx")
 # How the line begins with which Claude Code names the folder of a skill that it loads.
 SKILL_FOLDER = "Base directory for this skill: "
+# The whole text that it passes on instead if the session has the skill already.
+ALREADY_LOADED = "Skill /{} is already loaded above; instructions unchanged."
 # What may lie in a plugin's folder, next to texts (TEXT_FILES). Nothing here runs by itself.
 PLUGIN_PARTS = frozenset({".claude-plugin", "skills", "spec", "template", "LICENSE", ".gitignore", ".DS_Store",
                           ".in_use", ".orphaned_at"})
@@ -274,16 +279,51 @@ def json_object(text):
     return value if isinstance(value, dict) else None
 
 
-def skill_folders(rows):
-    """{tool_use_id: {folder}} of the skills that were loaded for a call."""
+def called_skills(rows):
+    """{tool_use_id: skill} of the Skill calls in the rows of one transcript file."""
     found = {}
     for line in rows:
+        for block in blocks(line, "assistant"):
+            call_id, given = block.get("id"), block.get("input")
+            if block.get("name") == SKILL_TOOL and isinstance(call_id, str) and isinstance(given, dict):
+                found.setdefault(call_id, given.get("skill"))
+    return found
+
+
+def added_texts(rows):
+    """[(tool_use_id or None, text)] of what Claude Code itself added as a user's message, in order."""
+    found = []
+    for line in rows:
         call_id, message = line.get("sourceToolUseID"), line.get("message")
-        if line.get("type") != "user" or line.get("isMeta") is not True or not isinstance(call_id, str):
-            continue
-        text = content_text(message.get("content")) if isinstance(message, dict) else ""
-        if text.startswith(SKILL_FOLDER):
-            found.setdefault(call_id, set()).add(text.split("\n")[0][len(SKILL_FOLDER):])
+        if line.get("type") == "user" and line.get("isMeta") is True and isinstance(message, dict):
+            found.append((call_id if isinstance(call_id, str) else None, content_text(message.get("content"))))
+    return found
+
+
+def loaded_folder(text):
+    return text.split("\n")[0][len(SKILL_FOLDER):] if text.startswith(SKILL_FOLDER) else None
+
+
+def skill_folders(rows):
+    """{tool_use_id: {folder}} of the skills that were loaded for a call, or that it found loaded."""
+    skills, added = called_skills(rows), added_texts(rows)
+    texts, found = {}, {}
+    for call_id, text in added:
+        if call_id is not None:
+            texts.setdefault(call_id, set()).add(text.strip())
+            if loaded_folder(text) is not None:
+                found.setdefault(call_id, set()).add(loaded_folder(text))
+    latest = {}  # {skill: the folders of the last call that loaded it}
+    for call_id, text in added:
+        skill, folder = skills.get(call_id), loaded_folder(text)
+        if folder is not None:
+            # Another folder with a skill of that name: which one a later "already loaded" means is not certain.
+            latest = {known: folders for known, folders in latest.items()
+                      if folders == {folder} or known.split(":")[-1] != Path(folder).name}
+            if isinstance(skill, str):
+                latest[skill] = found[call_id]
+        elif isinstance(skill, str) and skill in latest and texts[call_id] == {ALREADY_LOADED.format(skill)}:
+            found[call_id] = latest[skill]
     return found
 
 
@@ -884,7 +924,7 @@ def add_options(parser):
     parser.add_argument("--json", action="store_true", help="print the result as JSON")
 
 
-def run_from(args, parser, window_tokens=None):
+def run_from(args, parser, window_tokens=None, skill_shell_off=False):
     """The Run for parsed options; bad input ends the program with exit code 2."""
     for session_id in args.session_ids:
         if not SESSION_ID.fullmatch(session_id):
@@ -903,7 +943,8 @@ def run_from(args, parser, window_tokens=None):
             parser.error("a --watched-folder is not a directory")
         if watched.setdefault(folder.name, folder) != folder:
             parser.error("two --watched-folder options have the same folder name")
-    return build(list(dict.fromkeys(args.session_ids)), folders, repo_root, watched, window_tokens)
+    return build(list(dict.fromkeys(args.session_ids)), folders, repo_root, watched, window_tokens,
+                 skill_shell_off=skill_shell_off)
 
 
 def shown(value):
@@ -944,10 +985,12 @@ def main(argv=None):
     )
     add_options(parser)
     parser.add_argument("--window-tokens", type=int, help="size of the model's context window in tokens")
+    parser.add_argument("--skill-shell-off", action="store_true",
+                        help="the settings of the sessions turn off shell commands in skills (disableSkillShellExecution)")
     args = parser.parse_args(argv)
     if args.window_tokens is not None and args.window_tokens < 1:
         parser.error("--window-tokens must be at least 1")
-    run = run_from(args, parser, args.window_tokens)
+    run = run_from(args, parser, args.window_tokens, args.skill_shell_off)
     broken = self_check(run.step_list, run.context)
     if broken:
         for text in broken:

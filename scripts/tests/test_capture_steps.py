@@ -1010,8 +1010,11 @@ def test_a_page_that_cannot_be_read_makes_the_record_fail(env):
     page = env.repo / PAGE
     put(page)
     page.chmod(0)
-    doc_tool(env, "PreToolUse")
-    doc_tool(env, "PostToolUse", tool_response=pages(env, PAGE))
+    try:
+        doc_tool(env, "PreToolUse")
+        doc_tool(env, "PostToolUse", tool_response=pages(env, PAGE))
+    finally:
+        page.chmod(0o600)
     (record,) = env.records()
     assert (codes(record), record["added"][0]["sha256"]) == (["unreadable"], None)
 

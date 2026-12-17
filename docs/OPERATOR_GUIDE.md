@@ -36,18 +36,32 @@ The flow diagram and worker table are in the [`README`](../README.md#how-it-work
 
 ## Getting started
 
-Setup is derived only from the templates, `servers/*/pyproject.toml` and `CLAUDE.md`. Steps marked (unverified) are inferences from file names or `.gitignore`, not stated instructions.
+1. **Install** `uv` and the `claude` CLI, and log in to `claude`. The servers need Python 3.11 or later, which `uv` selects itself. The hooks use the `python3` on your `PATH`: step capture worked with 3.9.6, but the end-of-turn check for unrecorded decisions needs 3.11 or later. macOS brings 3.9.6.
+2. **Clone** the repo into a folder whose path has no spaces, accents or quotes. The setup stops if it has.
+3. **Run the setup** from the repo root:
 
-1. Prerequisites: `uv` on PATH; an authenticated `claude` CLI (`coordinator/README.md`, `CLAUDE.md` Infrastructure Rules). Python >=3.11 for the servers (`servers/*/pyproject.toml`).
-2. Copy `.mcp.template.json` to `.mcp.json` and replace `<YOUR_PROJECT_ROOT>` with the absolute repo path. It registers `system_monitor` and `docs_fetcher` over stdio via `uv`. (Filename observed on the maintainer's machine, not on a fresh clone.)
-3. Copy `.claude/settings.template.json` to `.claude/settings.json` (SessionStart health-check hook; replace the same placeholder) and `.claude/settings.local.template.json` to `.claude/settings.local.json` (enables both servers). Do the same for the two templates in `workers/orchestrator/.claude/` (adds the CLAUDE.md-reminder hook and access to the whole repo). (Filenames observed on the maintainer's machine, not on a fresh clone.)
-4. Copy the three `servers/docs_fetcher/*.template.json` files to `libraries.json`, `clis.json`, `other_sources.json` and fill them with the documentation URLs workers may fetch. `WORKER_STANDARDS.md` says these files are gitignored and may be absent, and says to create one as `{}` if missing.
-5. Optional runtime logs: the `logs/*TEMPLATE*` files are blank examples of the gitignored logs. To keep your own Track-record log, copy `logs/TRACK_RECORD_TEMPLATE.md` to `logs/TRACK_RECORD.md`. (Whether to copy them is unverified; the scripts create their own alert files.)
-6. Whether `uv` installs server dependencies automatically on first run, or needs a separate sync, is not stated in tracked files (unverified). `uv.lock` files are present for all three servers.
-7. Per worker: copy `workers/<worker>/.claude/settings.local.template.json` to `settings.local.json` in the same folder for architect, content, developer, researcher and scout, and replace `<YOUR_PROJECT_ROOT>` with the absolute repo path (the `Read(/<YOUR_PROJECT_ROOT>/**)` entries then start with `//`). Each template enables only the servers that worker is assigned in `workers/orchestrator/CLAUDE.md`. The templates also set `claudeMdExcludes` (the root `CLAUDE.md`) and `autoMemoryEnabled: false`, so a worker session does not inherit the root rules or the owner's auto-memory; this is checked by offline contract tests, not live (`docs/STATUS.md`). (Filenames observed on the maintainer's machine, not on a fresh clone.) The templates carry write-path deny rules for protected repo paths and sandboxed Bash for the four workers that have Bash (verified live 2026-11-07; limits in `docs/STATUS.md`). `uv run` and network access from worker Bash are blocked unless a task adds them. When a brief sets a fetch budget, launch the worker with `DOCS_FETCHER_MAX_URLS=<N> claude` (`workers/orchestrator/CLAUDE.md`).
-   Scout only (optional): copy `workers/scout/.mcp.template.json` to `workers/scout/.mcp.json`, replace `<YOUR_PROJECT_ROOT>`, and export `BRAVE_SEARCH_API_KEY`. The root `.mcp.template.json` intentionally has no `web_search`. (Scout ran live on 2026-10-22 and 2026-11-13. Export the key where an interactive shell reads it: a login-only export failed the first run.)
-   Content also needs document tooling for `.pdf`, `.docx`, `.pptx` and `.xlsx`: run `uv sync --project workers/content/doc_env`; install LibreOffice, Poppler and pandoc; run `npm install -g docx pptxgenjs react react-dom react-icons sharp`; and accept the `document-skills` plugin when the Content session offers it. Then copy `workers/content/.mcp.template.json` to `workers/content/.mcp.json` and replace `<YOUR_PROJECT_ROOT>`. LibreOffice does not run inside the worker sandbox, so `doc_render` runs it outside, with your user's file and network access, on files Content wrote. It accepts only `.docx`, `.pptx` and `.xlsx` in an `output/` topic folder and refuses macros, external references other than hyperlinks, and network formulas; this lowers the risk of a hostile file, it does not remove it. Recalculation re-saves the whole workbook and keeps the original under the topic's `build/backup/`.
-8. To orchestrate, start Claude Code in `workers/orchestrator/`. The KB staleness and server freshness checks run weekly (Mondays 9am) from local launchd agents on the maintainer's machine; the plists are not tracked, so on a new machine schedule them yourself or run the scripts by hand. The markdown-length check has no agent; run it by hand or from a session hook. Its SessionStart hooks come from `workers/orchestrator/.claude/settings.json` (step 3).
+   ```bash
+   uv run python scripts/setup_clone.py
+   ```
+
+   - It makes the settings, the `.mcp.json` files, the source registries and the logs from the tracked templates, fills in your paths and user ID, and lists what is left to do.
+   - It installs nothing and never changes a file that exists, so you can run it again at any time. `--dry-run` only shows what it would do.
+   - If you also have the harness-lab repo, add `--harness-lab <folder>` on the first run.
+   - A line that starts with `!` needs your attention, and the exit code is then 1. Exit code 2 means that nothing was written.
+4. **Add your sources.** Put the documentation addresses that workers may fetch into `libraries.json`, `clis.json` and `other_sources.json` in `servers/docs_fetcher/`. They start empty.
+5. **Add names to `logs/trace_denylist.txt`** that must not be in a trace export, such as clients and people. The file says what belongs in it.
+6. **Scout (optional):** export `BRAVE_SEARCH_API_KEY` where an interactive shell reads it. A login-only export failed the first run.
+7. **Content (optional):**
+   - Run `uv sync --project workers/content/doc_env`.
+   - Install LibreOffice, Poppler and pandoc.
+   - Run `npm install -g docx pptxgenjs react react-dom react-icons sharp`.
+   - Accept the `document-skills` plugin when the Content session offers it.
+   - `doc_render` runs LibreOffice outside the worker sandbox, with your user's file and network access, on files that Content wrote. It accepts only `.docx`, `.pptx` and `.xlsx` in an `output/` topic folder and refuses macros, external references other than hyperlinks, and network formulas. This lowers the risk of a hostile file, it does not remove it. Recalculation saves the whole workbook again and keeps the original under the topic's `build/backup/`.
+8. **Start Claude Code** in `workers/orchestrator/` to orchestrate, or in a worker's folder. If a brief sets a fetch budget, start the worker with `DOCS_FETCHER_MAX_URLS=<N> claude`.
+9. **Check step capture once.** After the first session with a shell command, run `python3 scripts/capture_steps.py --check <transcript>`. It must say that every call is fully known, otherwise the runs cannot be scored.
+10. **Weekly checks:** schedule `scripts/check_kb_staleness.py` and `scripts/check_server_freshness.py`, or run them by hand. The markdown length check has no schedule either.
+
+**What the settings do.** Each worker gets only the servers that the Workers table assigns to it. Worker sessions do not load the root `CLAUDE.md` or your auto-memory, and cannot write to protected repo paths. Architect, Researcher and Scout have no shell. The shells of Developer and Content are sandboxed and have no network. Limits are in `docs/STATUS.md`.
 
 ## Current state
 

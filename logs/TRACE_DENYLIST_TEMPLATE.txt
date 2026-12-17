@@ -1,0 +1,10 @@
+# Names to redact from trace exports (scripts/export_trace.py). The local copy is logs/trace_denylist.txt, which git ignores.
+# One name per line. Case does not matter, and only whole words match. Lines that start with "#" are ignored.
+#
+# What belongs here:
+# - clients and client projects, with each spelling in use (with a space, with a hyphen, as one word)
+# - people: the full name, and the first or last name alone if you write it that way
+# - vendors and partners whose name would show who the client is
+#
+# What does not: your user name and paths, which are always redacted, and common words, which would be
+# redacted everywhere.

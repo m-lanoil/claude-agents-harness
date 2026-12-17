@@ -1035,6 +1035,90 @@ def test_a_document_skill_is_known_only_without_shell_commands(env, skill, off, 
     assert (step["unknown_reasons"], step["changes"], step["target"]) == (reasons, None, None)
 
 
+# A call of a skill that the session has already.
+
+def skill_call(call_id, skill="document-skills:pdf"):
+    return [reply(f"m-{call_id}", use(call_id, "Skill", skill=skill)), result(call_id)]
+
+
+def again(call_id="t9", skill="document-skills:pdf", text="Skill /{} is already loaded above; instructions unchanged.",
+          **extra):
+    line = loaded("", call_id, **extra)
+    line["message"]["content"][0]["text"] = text.format(skill)
+    return line
+
+
+def last_reasons(env, *rows):
+    env.transcript(*rows)
+    return env.build(skill_shell_off=True).step_list["steps"][-1]["unknown_reasons"]
+
+
+def test_a_repeated_skill_call_is_checked_in_the_folder_of_the_load(env):
+    version = put_plugin(env)
+    first = [*skill_call("t1"), loaded(version / "skills" / "pdf")]
+    env.transcript(*first, *skill_call("t2"), again("t2"), *skill_call("t3"), again("t3"))
+    found = env.build(skill_shell_off=True).step_list
+    assert [step["unknown_reasons"] for step in found["steps"]] == [[], [], []] and found["complete"] is True
+    assert env.build().step_list["not_fully_known_count"] == 3
+    (version / "hooks").mkdir()
+    assert last_reasons(env, *first, *skill_call("t9"), again()) == ["skill_may_run_something"]
+
+
+def test_a_repeated_skill_call_takes_the_last_earlier_load(env):
+    good = put_plugin(env) / "skills" / "pdf"
+    gone = good.parents[2] / "v0" / "skills" / "pdf"
+    second = [*skill_call("t9"), again()]
+    assert last_reasons(env, *skill_call("t1"), loaded(gone), *skill_call("t2"), loaded(good, "t2"), *second) == []
+    assert last_reasons(env, *skill_call("t1"), loaded(good), *skill_call("t2"), loaded(gone, "t2"),
+                        *second) == ["skill_not_readable"]
+
+
+@pytest.mark.parametrize("case", [
+    "no load", "later load", "another skill", "load without a call", "two folders", "other version without a call",
+    "other version by its short name", "more than one line", "other text", "other name", "not by Claude Code",
+])
+def test_a_repeated_skill_call_without_a_fitting_load_is_not_known(env, case):
+    folder = put_plugin(env) / "skills" / "pdf"
+    other = folder.parents[2] / "v0" / "skills" / "pdf"
+    load, call = [*skill_call("t1"), loaded(folder)], skill_call("t9")
+    rows = {
+        "no load": [*call, again()],
+        "later load": [*call, again(), *load],
+        "another skill": [*skill_call("t1", "document-skills:docx"), loaded(folder.with_name("docx")), *call, again()],
+        "load without a call": [loaded(folder, None), *call, again()],
+        "two folders": [*load, loaded(other), *call, again()],
+        "other version without a call": [*load, loaded(other, None), *call, again()],
+        "other version by its short name": [*load, *skill_call("t2", "pdf"), loaded(other, "t2"), *call, again()],
+        "more than one line": [*load, *call, again(), again(text="something else")],
+        "other text": [*load, *call, again(text="Skill /{} is already loaded above; instructions changed.")],
+        "other name": [*load, *call, again(skill="document-skills:docx")],
+        "not by Claude Code": [*load, *call, again(isMeta=False)],
+    }[case]
+    env.transcript(*rows)
+    (step,) = [s for s in env.build(skill_shell_off=True).step_list["steps"] if s["tool_use_id"] == "t9"]
+    assert step["unknown_reasons"] == ["skill_version_not_named"]
+
+
+@pytest.mark.parametrize("load_in_subagent", [True, False])
+def test_a_load_in_another_transcript_file_does_not_count(env, load_in_subagent):
+    load = [*skill_call("t1"), loaded(put_plugin(env) / "skills" / "pdf")]
+    repeated = [*skill_call("t9"), again()]
+    start, inner = (repeated, load) if load_in_subagent else (load, repeated)
+    env.transcript(reply("m0", use("t0", "Agent", prompt=SECRET)), result("t0", toolUseResult={"agentId": "a1"}), *start)
+    env.subagent(*inner, tool_use_id="t0")
+    steps = env.build(skill_shell_off=True).step_list["steps"]
+    assert {step["tool_use_id"]: step["unknown_reasons"] for step in steps} == {
+        "t0": [], "t1": [], "t9": ["skill_version_not_named"]}
+
+
+def test_the_option_for_skills_on_the_command_line(env):
+    env.transcript(*skill_call("t1"), loaded(put_plugin(env) / "skills" / "pdf"))
+    options = ["--session-id", S1, "--transcripts-dir", str(env.transcripts)]
+    without = env.call(*options)
+    assert without.returncode == 1 and "step 1  Skill  succeeded: unlisted_tool" in without.stdout
+    assert env.call(*options, "--skill-shell-off").returncode == 0
+
+
 def test_a_document_skill_that_ran_as_a_subagent_still_needs_its_transcript(env):
     env.transcript(reply("m1", use("t1", "Skill", skill="document-skills:pdf")),
                    result("t1", toolUseResult={"agentId": "gone"}), loaded(put_plugin(env) / "skills" / "pdf"))
