@@ -4,6 +4,7 @@ Transcripts and capture records are made up. Every run of Env.build and Env.call
 marker text, which stands in every command, query, pattern, result and prompt, is in no output."""
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -272,6 +273,7 @@ def test_the_url_of_a_library_fetch_comes_from_its_result(env):
 
 @pytest.mark.parametrize("tool, rows, reasons", [
     ("Read", [], []),
+    ("mcp__web_search__web_search", [result("t1")], []),
     ("Write", [result("t1")], []),
     ("Write", [result("t1", error=True)], []),
     ("Write", [], ["no_result"]),
@@ -768,3 +770,272 @@ def test_an_entry_without_usable_counts_stays_as_it_is(ts):
     odd = {**copied(EMPTY), "generated": [{**counts(f"{TESTS}/.git"), "added": None}]}
     assert ts.fold_test_folders(odd) == odd
     assert ts.fold_test_folders(None) is None
+
+
+# ---------------------------------------------------------------------------
+# doc_render
+# ---------------------------------------------------------------------------
+
+RENDER = "mcp__doc_render__render_document"
+RECALCULATE = "mcp__doc_render__recalculate_spreadsheet"
+PAGES = json.dumps({"pages": [f"/x/{SECRET}.png"], "truncated": False})
+FORMULAS = json.dumps({"formulas": 2, "error_count": 1, "errors": [{"cell": SECRET}], "backup": f"/x/{SECRET}"})
+
+
+def failed(text):
+    return [result("t1", text, error=True)]
+
+
+@pytest.mark.parametrize("tool, rows, reasons", [
+    (RENDER, [result("t1", PAGES)], ["no_record"]),
+    (RENDER, [result("t1", [{"type": "text", "text": PAGES}])], ["no_record"]),
+    (RECALCULATE, [result("t1", FORMULAS)], ["no_record"]),
+    (RENDER, [result("t1", f"Error: {PAGES}")], ["unclear_result"]),
+    (RENDER, [result("t1", FORMULAS)], ["unclear_result"]),
+    (RENDER, [result("t1", f"still running {SECRET}")], ["unclear_result"]),
+    (RENDER, [], ["no_result"]),
+    (RECALCULATE, [], ["no_result"]),
+    (RENDER, failed(f"Refused: file not found: {SECRET}"), []),
+    (RENDER, failed("Refused: the file is too large"), []),
+    (RECALCULATE, failed("Refused: only .xlsx can be recalculated"), []),
+    (RECALCULATE, failed("Refused: the file is too large"), ["unclear_result"]),
+    (RECALCULATE, failed("The file changed while it was being recalculated; run the tool again"), ["unclear_result"]),
+    (RECALCULATE, failed("soffice is not installed or not on PATH"), []),
+    (RECALCULATE, failed("soffice exceeded 120 seconds and was stopped"), []),
+    (RENDER, failed(f"pdftoppm failed: {SECRET}"), []),
+    (RENDER, failed("LibreOffice produced no output; the file may be damaged"), []),
+    (RENDER, failed(f"Error calling tool 'render_document': [Errno 28] Refused: {SECRET}"), ["unclear_result"]),
+    (RECALCULATE, failed("The request timed out"), ["unclear_result"]),
+    (RENDER, [refused("t1", "permission-rule")], []),
+    (RENDER, [refused("t1", "user-rejected")], ["may_have_run"]),
+])
+def test_what_a_doc_render_call_wrote_follows_from_its_result(env, tool, rows, reasons):
+    step = env.step(reply("m1", use("t1", tool, file_path="output/final_outputs/t/a.xlsx")), *rows)
+    assert (step["unknown_reasons"], step["fully_known"]) == (reasons, not reasons)
+    assert step["changes"] == (None if reasons else EMPTY)
+    assert step["outside_sandbox"] is None and step["reads_recorded"] is True
+
+
+def doc_record(call_id, tool=RENDER, **fields):
+    return record(call_id, tool=tool, outside_sandbox=None, watched_folders=None, **fields)
+
+
+@pytest.mark.parametrize("tool, content, lists", [
+    (RENDER, PAGES, {"added": [changed_file()]}),
+    (RECALCULATE, FORMULAS, {"added": [changed_file("output/b")], "changed": [changed_file("output/c")]}),
+])
+def test_a_doc_render_step_takes_its_files_from_the_record(env, tool, content, lists):
+    env.records(doc_record("t1", tool, **lists))
+    step = env.step(reply("m1", use("t1", tool, file_path="output/final_outputs/t/a.xlsx")), result("t1", content))
+    files = {key: [{"path": entry["path"], "sha256": SHA} for entry in entries] for key, entries in lists.items()}
+    assert (step["changes"], step["fully_known"], step["outside_sandbox"]) == ({**EMPTY, **files}, True, None)
+
+
+@pytest.mark.parametrize("records, reasons", [
+    ([doc_record("t1", capture="failed", errors=[{"code": "no_such_file", "path": "x"}],
+                 added=[{**changed_file(), "type": None, "sha256": None}])], ["no_such_file"]),
+    ([doc_record("t1", capture="failed", errors=[{"code": "unexpected_path"}])], ["unexpected_path"]),
+    ([doc_record("t1"), doc_record("t1")], ["several_records"]),
+    ([doc_record("t1", added=[{"name": "x"}])], ["malformed_record"]),
+])
+def test_a_doc_render_step_without_a_faultless_record_is_not_known(env, records, reasons):
+    env.records(*records)
+    step = env.step(reply("m1", use("t1", RENDER, file_path="output/final_outputs/t/a.xlsx")), result("t1", PAGES))
+    assert (step["unknown_reasons"], step["fully_known"]) == (reasons, False)
+
+
+@pytest.mark.parametrize("with_command", [True, False])
+def test_a_doc_render_record_does_not_change_the_watched_folders(env, with_command):
+    rows = [reply("m0", use("d1", RENDER, file_path="output/final_outputs/t/a.docx")), result("d1", PAGES)]
+    env.records(doc_record("d1"), *([record("t1")] if with_command else []))
+    env.transcript(*rows, *([BASH, result("t1")] if with_command else []))
+    found = env.build().step_list
+    assert found["complete"] is True
+    assert found["watched_folders"] == (["workers/developer", "output", "lab"] if with_command else None)
+
+
+def test_the_errors_of_the_doc_render_server_are_the_ones_known_here():
+    """If this fails, the server has a new error: find out what it can have written by then, and
+    compare DOC_STOPPED, DOC_TOO_LARGE and doc_writes() in capture_steps.py with server.py."""
+    source = (SCRIPT_DIR.parent / "servers" / "doc_render" / "server.py").read_text(encoding="utf-8")
+    assert [text[:28] for text in re.findall(r"raise ToolError\(f?\"(.*)\"\)", source)] == [
+        "Refused: {reason}", "{name} is not installed or n", "{Path(command[0]).name} exce",
+        "{Path(command[0]).name} fail", "LibreOffice produced no outp", "The file changed while it wa"]
+    assert len(re.findall(r"raise ToolError", source)) == 6
+    assert re.findall(r"read_limited\((\w+)\)", source) == ["real", "real", "result", "real"]
+
+
+@pytest.mark.parametrize("path, expected", [
+    ("output/final_outputs/t/a.docx", "output/final_outputs/t/a.docx"),
+    ("output/x/../y/a.docx", "output/y/a.docx"),
+    ("../a.docx", "<redacted-path>"),
+    ("~/a.docx", "<redacted-path>"),
+    (f"/nowhere/{SECRET}.docx", "<redacted-path>"),
+    (5, None),
+])
+def test_a_doc_render_path_starts_at_the_repo_root(env, path, expected):
+    folder = str(env.repo / "workers" / "content")
+    step = env.step(reply("m1", use("t1", RENDER, file_path=path), cwd=folder), result("t1", PAGES))
+    assert step["target"] == expected
+
+
+def test_an_absolute_doc_render_path_is_relative_to_the_repo(env):
+    rows = [reply("m1", use("t1", RECALCULATE, file_path=str(env.repo / "output" / "a.xlsx"))), result("t1", FORMULAS)]
+    assert env.step(*rows)["target"] == "output/a.xlsx"
+
+
+# ---------------------------------------------------------------------------
+# The document skills
+# ---------------------------------------------------------------------------
+
+FIELDS = 'name: x\ndescription: "hooks: none"\nlicense: see LICENSE.txt\n'
+ENTRY = {"name": "document-skills", "description": "x", "source": "./", "strict": False, "skills": ["./skills/pdf"]}
+
+
+def put_plugin(env, skill="pdf", fields=FIELDS, entry=ENTRY, **more):
+    """A version of the plugin with one skill, in a folder whose path must not be in any output. more:
+    further keys of its marketplace.json. Returns the folder of the version."""
+    version = env.tmp / SECRET / "document-skills" / "v1"
+    folder = version / "skills" / skill
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "SKILL.md").write_text(f"---\n{fields}---\n\n# {SECRET}\n", encoding="utf-8")
+    for name in ("README.md", ".gitignore", ".orphaned_at"):
+        (version / name).write_text("x", encoding="utf-8")
+    (version / ".claude-plugin").mkdir(exist_ok=True)
+    marketplace = {"name": "m", "owner": {"name": "x"}, "metadata": {}, "plugins": [{"name": "other", "hooks": {}}, entry], **more}
+    (version / ".claude-plugin" / "marketplace.json").write_text(json.dumps(marketplace), encoding="utf-8")
+    return version
+
+
+def loaded(folder, call_id="t1", **extra):
+    """The line with which Claude Code passes the text of a skill on."""
+    text = f"Base directory for this skill: {folder}\n\n# {SECRET}"
+    return {"type": "user", "isSidechain": False, "isMeta": True, "sourceToolUseID": call_id, "timestamp": at(1),
+            "message": {"role": "user", "content": [{"type": "text", "text": text}]}, **extra}
+
+
+def skill_step(env, *rows, skill="pdf"):
+    return env.step(reply("m1", use("t1", "Skill", skill=f"document-skills:{skill}")), *rows, skill_shell_off=True)
+
+
+def skill_reasons(env, version):
+    return skill_step(env, result("t1"), loaded(version / "skills" / "pdf"))["unknown_reasons"]
+
+
+@pytest.mark.parametrize("skill", ["pdf", "docx", "pptx", "xlsx"])
+def test_a_document_skill_that_starts_nothing_is_known(env, skill):
+    version = put_plugin(env, skill)
+    step = skill_step(env, result("t1"), loaded(version / "skills" / skill), skill=skill)
+    assert (step["unknown_reasons"], step["fully_known"], step["changes"], step["target"]) == ([], True, None, None)
+
+
+@pytest.mark.parametrize("fields, reasons", [
+    ("description: >\n  hooks: in a text\n\n  more\nname: x\n", []),
+    ("metadata:\n  hooks: x\n", []),
+    ("# a comment\nname: x\n", ["skill_may_run_something"]),
+    ("name: x\nhooks:\n  PreToolUse: []\n", ["skill_may_run_something"]),
+    ("name: x\nhooks: {}\n", ["skill_may_run_something"]),
+    ('name: x\n"hooks":\n  PreToolUse: []\n', ["skill_may_run_something"]),
+    ("  name: x\n  hooks: {}\n", ["skill_may_run_something"]),
+    ("{name: x, hooks: {}}\n", ["skill_may_run_something"]),
+    ("name: x\ncontext: fork\n", ["skill_may_run_something"]),
+    ("name: x\nnew-field: y\n", ["skill_may_run_something"]),
+    ("name: x\u2028hooks: {}\n", ["skill_may_run_something"]),
+])
+def test_the_fields_of_a_skill(env, fields, reasons):
+    assert skill_reasons(env, put_plugin(env, fields=fields)) == reasons
+
+
+@pytest.mark.parametrize("text", ["# no fields\n", "\n---\nname: x\n---\n", "---\nname: x\n"])
+def test_a_skill_file_without_plain_fields_is_not_known(env, text):
+    version = put_plugin(env)
+    (version / "skills" / "pdf" / "SKILL.md").write_text(text, encoding="utf-8")
+    assert skill_reasons(env, version) == ["skill_may_run_something"]
+
+
+@pytest.mark.parametrize("part", ["hooks/hooks.json", "Hooks/x.js", "monitors/monitors.json", ".mcp.json", ".lsp.json",
+                                  "bin/python3", "agents/a.md", "settings.json", "new_part/x"])
+def test_another_part_of_the_plugin_makes_the_step_not_known(env, part):
+    version = put_plugin(env)
+    (version / part).parent.mkdir(exist_ok=True)
+    (version / part).write_text("{}", encoding="utf-8")
+    assert skill_reasons(env, version) == ["skill_may_run_something"]
+
+
+@pytest.mark.parametrize("change", [
+    {"entry": {**ENTRY, "hooks": {}}},
+    {"entry": {**ENTRY, "mcpServers": {}}},
+    {"entry": {**ENTRY, "experimental": {"monitors": []}}},
+    {"entry": {**ENTRY, "dependencies": ["x"]}},
+    {"entry": {**ENTRY, "source": "./plugins/x"}},
+    {"entry": {**ENTRY, "name": "x"}},
+    {"plugins": [ENTRY, ENTRY]},
+    {"plugins": {}},
+    {"hooks": {}},
+])
+def test_the_marketplace_entry_of_the_plugin(env, change):
+    assert skill_reasons(env, put_plugin(env, **change)) == ["skill_may_run_something"]
+
+
+@pytest.mark.parametrize("manifest, reasons", [
+    ('{"name": "document-skills", "version": "1"}', []),
+    ('{"name": "document-skills", "hooks": "./x.json"}', ["skill_may_run_something"]),
+    ('{"name": "document-skills", "types": "./x.d.ts"}', ["skill_may_run_something"]),
+    ("[]", ["skill_may_run_something"]),
+    ("{broken", ["skill_not_readable"]),
+])
+def test_the_manifest_of_the_plugin(env, manifest, reasons):
+    version = put_plugin(env)
+    (version / ".claude-plugin" / "plugin.json").write_text(manifest, encoding="utf-8")
+    assert skill_reasons(env, version) == reasons
+
+
+@pytest.mark.parametrize("gone", ["", "skills/pdf/SKILL.md", ".claude-plugin/marketplace.json"])
+def test_a_file_of_the_plugin_that_is_gone(env, gone):
+    version = put_plugin(env)
+    (version / gone).rename(env.tmp / "moved")
+    assert skill_reasons(env, version) == ["skill_not_readable"]
+
+
+def test_a_skill_file_that_is_no_text(env):
+    version = put_plugin(env)
+    (version / "skills" / "pdf" / "SKILL.md").write_bytes(b"---\nname: \xff\n---\n")
+    assert skill_reasons(env, version) == ["skill_not_readable"]
+
+
+def test_the_version_must_be_named_once_and_by_claude_code(env):
+    folder = put_plugin(env) / "skills" / "pdf"
+    done, good = result("t1"), loaded(folder)
+    assert skill_step(env, done, good, good)["fully_known"] is True
+    for rows in ([], [loaded(folder, "t2")], [loaded(folder, isMeta=False)], [{**good, "type": "api-request-blob"}],
+                 [good, loaded(folder.parents[2] / "v2" / "skills" / "pdf")], [loaded("skills/pdf")],
+                 [loaded(folder.with_name("docx"))], [loaded(folder.parent)]):
+        assert skill_step(env, done, *rows)["unknown_reasons"] == ["skill_version_not_named"]
+
+
+@pytest.mark.parametrize("line, reasons", [
+    (refused("t1", "permission-rule"), []),
+    (refused("t1", "user-rejected"), ["skill_version_not_named"]),
+    (result("t1", error=True), ["skill_version_not_named"]),
+])
+def test_a_skill_call_that_loaded_nothing(env, line, reasons):
+    assert skill_step(env, line)["unknown_reasons"] == reasons
+
+
+@pytest.mark.parametrize("skill, off, rows, reasons", [
+    ("document-skills:pdf", True, [], ["no_result"]),
+    ("document-skills:pdf", False, [result("t1")], ["unlisted_tool"]),
+    ("document-skills:skill-creator", True, [result("t1")], ["unlisted_tool"]),
+    ("pdf", True, [result("t1")], ["unlisted_tool"]),
+    (["document-skills:pdf"], True, [result("t1")], ["unlisted_tool"]),
+])
+def test_a_document_skill_is_known_only_without_shell_commands(env, skill, off, rows, reasons):
+    line = loaded(put_plugin(env) / "skills" / "pdf")
+    step = env.step(reply("m1", use("t1", "Skill", skill=skill)), *rows, line, skill_shell_off=off)
+    assert (step["unknown_reasons"], step["changes"], step["target"]) == (reasons, None, None)
+
+
+def test_a_document_skill_that_ran_as_a_subagent_still_needs_its_transcript(env):
+    env.transcript(reply("m1", use("t1", "Skill", skill="document-skills:pdf")),
+                   result("t1", toolUseResult={"agentId": "gone"}), loaded(put_plugin(env) / "skills" / "pdf"))
+    assert env.build(skill_shell_off=True).step_list["incomplete_reasons"] == ["missing_subagent_transcript"]

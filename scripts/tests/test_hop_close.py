@@ -801,3 +801,68 @@ def test_a_status_inside_a_fence_is_not_the_entrys_own(hc):
     text = record_text([(trace(), ["g"], None)]).replace("\nok\n", "\n- status: malformed\n")
     assert "- status: malformed" in text
     assert hc.parse_hop_record(text)["results"][0]["status"] is None
+
+
+# ---------------------------------------------------------------------------
+# Shell commands in skills
+# ---------------------------------------------------------------------------
+
+OFF = {"disableSkillShellExecution": True}
+
+
+def put_settings(env, local, project=None):
+    folder = env.worker_dir / ".claude"
+    folder.mkdir(exist_ok=True)
+    for name, value in (("settings.local.json", local), ("settings.json", project)):
+        if value is not None:
+            (folder / name).write_text(value if isinstance(value, str) else json.dumps(value), encoding="utf-8")
+
+
+@pytest.mark.parametrize("local, project, expected", [
+    (None, None, False),
+    ({}, None, False),
+    (OFF, None, True),
+    (OFF, {}, True),
+    ({}, OFF, True),
+    (OFF, {"disableSkillShellExecution": False}, False),
+    ({"disableSkillShellExecution": False}, OFF, False),
+    ({"disableSkillShellExecution": "true"}, None, False),
+    ({"disableSkillShellExecution": 1}, None, False),
+    ("{broken", OFF, False),
+    ([], OFF, False),
+])
+def test_skill_shell_off(hc, env, local, project, expected):
+    put_settings(env, local, project)
+    assert hc.skill_shell_off(env.worker_dir) is expected
+
+
+def loaded_skill(tmp_path, call_id, ts):
+    """A version of the document plugin whose skill starts nothing, and the line that names its folder."""
+    version = tmp_path / "plugins" / "document-skills" / "v1"
+    folder = version / "skills" / "pdf"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text("---\nname: pdf\n---\n", encoding="utf-8")
+    (version / ".claude-plugin").mkdir()
+    marketplace = {"name": "m", "plugins": [{"name": "document-skills", "source": "./"}]}
+    (version / ".claude-plugin" / "marketplace.json").write_text(json.dumps(marketplace), encoding="utf-8")
+    return version, {"type": "user", "isSidechain": False, "isMeta": True, "sourceToolUseID": call_id, "timestamp": ts,
+                     "message": {"role": "user", "content": [
+                         {"type": "text", "text": f"Base directory for this skill: {folder}\n\n{SECRET}"}]}}
+
+
+@pytest.mark.parametrize("settings, hooks, reasons", [
+    (OFF, False, []),
+    (OFF, True, ["skill_may_run_something"]),
+    ({}, False, ["unlisted_tool"]),
+])
+def test_a_document_skill_is_judged_by_the_settings_and_its_plugin(close, env, tmp_path, settings, hooks, reasons):
+    put_settings(env, settings)
+    version, line = loaded_skill(tmp_path, "t1", at(2))
+    if hooks:
+        (version / "hooks").mkdir()
+    env.transcript(*call_lines("t1", "Skill", skill="document-skills:pdf"), line)
+    assert close()[0] == 0
+    steps = env.by_event()["hop_steps"]["data"]
+    assert steps["steps"][0]["unknown_reasons"] == reasons and steps["complete"] is (not reasons)
+    assert str(version) not in json.dumps(env.events())
+    assert_valid(env.events())

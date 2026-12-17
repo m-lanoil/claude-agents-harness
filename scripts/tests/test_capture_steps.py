@@ -1,5 +1,6 @@
 """Tests for scripts/capture_steps.py: what a record holds, commands that overlap, never finish
-or leave a process behind, commands outside the lock, error handling, and the coverage check.
+or leave a process behind, commands outside the lock, error handling, the coverage check, and the
+files that doc_render wrote.
 
 The script runs as a separate process, as Claude Code runs it, from a working directory outside
 the repo, against a fake repo root. A test plays the command itself between the two hook calls."""
@@ -65,7 +66,8 @@ class Env:
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
     def record(self, session=S1):
-        records = self.records(session)
+        """The only record of a command."""
+        records = [record for record in self.records(session) if "tool" not in record]
         assert len(records) == 1
         return records[0]
 
@@ -766,3 +768,288 @@ def test_check_exits_2_on_bad_input(env, exists):
     if exists:
         env.transcript.write_text("", encoding="utf-8")
     assert env.call("--check", str(env.transcript)).returncode == 2
+
+
+# ---------------------------------------------------------------------------
+# doc_render at the same time as a command
+# ---------------------------------------------------------------------------
+
+RENDER = "mcp__doc_render__render_document"
+RECALCULATE = "mcp__doc_render__recalculate_spreadsheet"
+TOPIC = "output/final_outputs/t"
+BUILD = "output/intermediate_outputs/t/build"
+PAGE = f"{BUILD}/render/a.xlsx/run_1/page-1.png"
+RENDERED = json.dumps({"pages": ["x"], "truncated": False})
+
+
+def doc_tool(env, event, tool=RENDER, path=f"{TOPIC}/a.xlsx", **fields):
+    assert env.hook(event, "toolu_d", tool=tool, **{"tool_input": {"file_path": path}, **fields}) is None
+
+
+def doc_overlap(tool=RENDER, session=S1, path=f"{TOPIC}/a.xlsx"):
+    return {"session_id": session, "tool_use_id": "toolu_d", "tool": tool, "path": path}
+
+
+@pytest.mark.parametrize("doc_first", [True, False])
+@pytest.mark.parametrize("tool, changed, overlaps", [
+    (RENDER, PAGE, True),
+    (RENDER, f"{TOPIC}/a.xlsx", False),
+    (RENDER, f"{BUILD}/build.py", False),
+    (RECALCULATE, f"{BUILD}/backup/a.xlsx/run_1/a.xlsx", True),
+    (RECALCULATE, f"{TOPIC}/a.xlsx", True),
+    (RECALCULATE, f"{TOPIC}/.recalc_x1/a.xlsx", True),
+    (RECALCULATE, f"{TOPIC}/b.xlsx", False),
+    (RECALCULATE, PAGE, False),
+])
+def test_a_change_where_doc_render_writes_is_an_overlap(env, doc_first, tool, changed, overlaps):
+    if doc_first:
+        doc_tool(env, "PreToolUse", tool)
+        env.before("toolu_1")
+    else:
+        env.before("toolu_1")
+        doc_tool(env, "PreToolUse", tool)
+    put(env.repo / changed)
+    result = RENDERED if tool == RENDER else json.dumps({"formulas": 1, "error_count": 0, "errors": [], "backup": "x"})
+    doc_tool(env, "PostToolUse", tool, tool_response=result)
+    env.after("toolu_1")
+    record = env.record()
+    assert [entry["path"] for entry in record["added"]] == [changed]
+    assert record["overlaps"] == ([doc_overlap(tool)] if overlaps else [])
+
+
+def test_a_deleted_folder_beside_the_workbook_is_an_overlap(env):
+    staged = env.repo / TOPIC / ".recalc_x1" / "a.xlsx"
+    put(staged)
+    doc_tool(env, "PreToolUse", RECALCULATE)
+    env.before("toolu_1")
+    staged.unlink()
+    env.after("toolu_1")
+    record = env.record()
+    assert (len(record["deleted"]), record["overlaps"]) == (1, [doc_overlap(RECALCULATE)])
+
+
+def test_a_temporary_folder_of_doc_render_is_an_overlap(env):
+    env.before("toolu_1")
+    doc_tool(env, "PreToolUse")
+    put(env.temp / "doc_render_x1" / "input.xlsx")
+    env.after("toolu_1")
+    assert env.record()["overlaps"] == [doc_overlap()]
+
+
+def test_a_doc_render_call_of_another_session_counts(env):
+    env.before("toolu_1")
+    doc_tool(env, "PreToolUse", session=S2)
+    put(env.repo / PAGE)
+    env.after("toolu_1")
+    assert env.record()["overlaps"] == [doc_overlap(session=S2)]
+
+
+@pytest.mark.parametrize("absolute", [True, False])
+def test_doc_render_paths_start_at_the_repo_root(env, absolute):
+    path = f"{TOPIC}/../t/a.xlsx"
+    doc_tool(env, "PreToolUse", path=str(env.repo / path) if absolute else path)
+    env.before("toolu_1")
+    put(env.repo / PAGE)
+    env.after("toolu_1")
+    assert env.record()["overlaps"] == [doc_overlap()]
+
+
+@pytest.mark.parametrize("path", ["/nowhere/final_outputs/t/a.xlsx", "output/a.xlsx", "output/t/a.xlsx", "~/a.xlsx"])
+def test_a_file_that_doc_render_refuses_is_no_open_call(env, path):
+    doc_tool(env, "PreToolUse", path=path)
+    assert list((env.repo / "logs").rglob("*.doc.*")) == []
+
+
+def test_a_doc_render_call_without_a_path_may_have_made_any_change(env):
+    doc_tool(env, "PreToolUse", tool_input={"file_path": 5})
+    env.before("toolu_1")
+    put(env.output / "a.txt")
+    env.after("toolu_1")
+    assert env.record()["overlaps"] == [doc_overlap(path=None)]
+
+
+def after_doc_render(env, prompt="p1"):
+    """The overlaps of a later command that has a change where doc_render writes."""
+    env.before("toolu_1", prompt_id=prompt)
+    put(env.repo / PAGE)
+    env.after("toolu_1", prompt_id=prompt)
+    return env.record()["overlaps"]
+
+
+@pytest.mark.parametrize("event, fields", [
+    ("PostToolUse", {"tool_response": RENDERED}),
+    ("PostToolUse", {"tool_response": [{"type": "text", "text": RENDERED}]}),
+    ("PostToolUse", {"tool_response": f"Error: Refused: {SECRET}"}),
+    ("PostToolUseFailure", {"error": f"Refused: {SECRET}"}),
+    ("PostToolBatch", {"tool_calls": [{"tool_name": RENDER, "tool_use_id": "toolu_d", "tool_response": RENDERED}]}),
+])
+def test_a_doc_render_call_that_is_over_is_no_overlap(env, event, fields):
+    doc_tool(env, "PreToolUse")
+    doc_tool(env, event, **fields)
+    assert after_doc_render(env) == []
+
+
+@pytest.mark.parametrize("prompt", ["p1", "p2"])
+@pytest.mark.parametrize("event, fields", [
+    (None, {}),
+    ("PostToolUse", {"tool_response": f"moved to the background {SECRET}"}),
+    ("PostToolUseFailure", {"error": f"timed out {SECRET}"}),
+    ("PostToolBatch", {"tool_calls": [{"tool_name": RENDER, "tool_use_id": "toolu_d", "tool_response": "timed out"}]}),
+])
+def test_a_doc_render_call_that_may_still_run_stays_open(env, event, fields, prompt):
+    """Also after a new prompt, because an interrupt does not stop the server."""
+    doc_tool(env, "PreToolUse")
+    if event is not None:
+        doc_tool(env, event, **fields)
+    assert after_doc_render(env, prompt) == [doc_overlap()]
+
+
+def test_a_doc_render_call_is_given_up_after_the_time_limit(env):
+    doc_tool(env, "PreToolUse")
+    os.utime(env.command_file.with_name(f"{S1}.doc.toolu_d.json"), (0, 0))
+    assert after_doc_render(env) == []
+
+
+# ---------------------------------------------------------------------------
+# What doc_render wrote
+# ---------------------------------------------------------------------------
+
+WORKBOOK = f"{TOPIC}/a.xlsx"
+BACKUP = f"{BUILD}/backup/a.xlsx/run_1/a.xlsx"
+
+
+def entry_of(path, text):
+    return {"path": path, "type": "file", "size": len(text), "sha256": sha(text)}
+
+
+def pages(env, *paths):
+    return json.dumps({"pages": [str(env.repo / path) for path in paths], "truncated": False})
+
+
+def recalculated(env, backup=BACKUP):
+    return json.dumps({"formulas": 1, "error_count": 0, "errors": [{"cell": SECRET}], "backup": str(env.repo / backup)})
+
+
+def batch(tool, response):
+    return {"tool_calls": [{"tool_name": tool, "tool_use_id": "toolu_d", "tool_response": response}]}
+
+
+def test_the_page_images_are_recorded(env):
+    second = PAGE.replace("page-1", "page-2")
+    doc_tool(env, "PreToolUse")
+    put(env.repo / PAGE, "one")
+    put(env.repo / second, "two")
+    doc_tool(env, "PostToolUse", tool_response=pages(env, PAGE, second))
+    (record,) = env.records()
+    assert (record["tool_use_id"], record["session_id"], record["tool"]) == ("toolu_d", S1, RENDER)
+    assert (record["result"], record["capture"], record["errors"], record["overlaps"]) == ("succeeded", "complete", [], [])
+    assert (record["outside_sandbox"], record["watched_folders"]) == (None, None)
+    assert record["added"] == [entry_of(PAGE, "one"), entry_of(second, "two")]
+    assert [record[key] for key in CHANGES[1:]] == [[], [], [], []]
+    assert list(env.command_file.parent.iterdir()) == []
+
+
+def test_the_backup_and_the_workbook_are_recorded(env):
+    put(env.repo / WORKBOOK, "old")
+    doc_tool(env, "PreToolUse", RECALCULATE)
+    put(env.repo / BACKUP, "old")
+    put(env.repo / WORKBOOK, "new")
+    doc_tool(env, "PostToolUse", RECALCULATE, tool_response=recalculated(env))
+    (record,) = env.records()
+    assert (record["capture"], record["tool"]) == ("complete", RECALCULATE)
+    assert (record["added"], record["changed"]) == ([entry_of(BACKUP, "old")], [entry_of(WORKBOOK, "new")])
+
+
+def test_a_render_without_pages_has_empty_lists(env):
+    doc_tool(env, "PreToolUse")
+    doc_tool(env, "PostToolUse", tool_response=pages(env))
+    (record,) = env.records()
+    assert (record["capture"], [record[key] for key in CHANGES]) == ("complete", [[], [], [], [], []])
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_two_hooks_after_one_call_give_one_record(env, readable):
+    """PostToolBatch records the call if PostToolUse could not read its result."""
+    doc_tool(env, "PreToolUse")
+    put(env.repo / PAGE, "one")
+    result = pages(env, PAGE)
+    doc_tool(env, "PostToolUse", tool_response=[{"type": "text", "text": result}] if readable else {"odd": SECRET})
+    doc_tool(env, "PostToolBatch", **batch(RENDER, result))
+    (record,) = env.records()
+    assert record["added"] == [entry_of(PAGE, "one")]
+
+
+@pytest.mark.parametrize("case, code, added", [
+    ("missing", "no_such_file", [PAGE]),
+    ("link", "no_such_file", [PAGE]),
+    ("folder", "no_such_file", [PAGE]),
+    ("elsewhere", "unexpected_path", []),
+    ("climbing", "unexpected_path", []),
+    ("outside", "unexpected_path", []),
+    ("number", "unexpected_path", []),
+    ("no list", "unexpected_path", []),
+])
+def test_a_page_that_cannot_be_hashed_makes_the_record_fail(env, case, code, added):
+    put(env.output / "a.txt")
+    put(env.tmp / "a.png")
+    (env.repo / PAGE).parent.mkdir(parents=True)
+    if case == "link":
+        os.symlink(env.output / "a.txt", env.repo / PAGE)
+    if case == "folder":
+        (env.repo / PAGE).mkdir()
+    named = {"elsewhere": [str(env.output / "a.txt")], "climbing": [f"{env.repo / BUILD}/render/../../../../a.txt"],
+             "outside": [str(env.tmp / "a.png")], "number": [5], "no list": 5}.get(case, [str(env.repo / PAGE)])
+    doc_tool(env, "PreToolUse")
+    doc_tool(env, "PostToolUse", tool_response=json.dumps({"pages": named, "truncated": False}))
+    (record,) = env.records()
+    assert (record["capture"], codes(record)) == ("failed", [code])
+    assert [(entry["path"], entry["sha256"]) for entry in record["added"]] == [(path, None) for path in added]
+
+
+def test_a_page_that_cannot_be_read_makes_the_record_fail(env):
+    page = env.repo / PAGE
+    put(page)
+    page.chmod(0)
+    doc_tool(env, "PreToolUse")
+    doc_tool(env, "PostToolUse", tool_response=pages(env, PAGE))
+    (record,) = env.records()
+    assert (codes(record), record["added"][0]["sha256"]) == (["unreadable"], None)
+
+
+def test_a_missing_workbook_makes_the_record_fail(env):
+    doc_tool(env, "PreToolUse", RECALCULATE)
+    put(env.repo / BACKUP, "old")
+    doc_tool(env, "PostToolUse", RECALCULATE, tool_response=recalculated(env))
+    (record,) = env.records()
+    assert (codes(record), record["added"]) == (["no_such_file"], [entry_of(BACKUP, "old")])
+
+
+def test_a_call_whose_file_is_not_known_has_a_failed_record(env):
+    doc_tool(env, "PreToolUse", tool_input={"file_path": 5})
+    doc_tool(env, "PostToolUse", tool_response=pages(env))
+    (record,) = env.records()
+    assert (record["capture"], codes(record)) == ("failed", ["unknown_target"])
+
+
+@pytest.mark.parametrize("before, event, fields", [
+    (True, "PostToolUseFailure", {"error": f"Refused: {SECRET}"}),
+    (True, "PostToolUse", {"tool_response": f"timed out {SECRET}"}),
+    (False, "PostToolUse", {"tool_response": RENDERED}),
+])
+def test_a_call_that_wrote_nothing_or_is_not_clear_has_no_record(env, before, event, fields):
+    if before:
+        doc_tool(env, "PreToolUse")
+    doc_tool(env, event, **fields)
+    assert not (env.repo / "logs" / "steps" / f"{S1}.jsonl").exists()
+
+
+def test_the_check_of_the_commands_ignores_doc_render(env):
+    """Also if the record of the doc_render call failed."""
+    doc_tool(env, "PreToolUse")
+    doc_tool(env, "PostToolUse", tool_response=RENDERED)
+    env.before("toolu_1")
+    env.after("toolu_1")
+    call = call_line("toolu_d")
+    call["message"]["content"][0]["name"] = RENDER
+    done = env.check([call, call_line("toolu_1")])
+    assert (done.returncode, done.stdout) == (0, "1 Bash call(s), 1 fully known, 0 not\n")

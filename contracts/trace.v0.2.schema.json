@@ -309,7 +309,7 @@
           "$ref": "#/$defs/text_list"
         },
         "watched_folders": {
-          "description": "Folders whose changes were captured, relative to the repo root or redacted. A change in another folder is not seen. Null if no capture ran.",
+          "description": "Folders whose changes were captured, relative to the repo root or redacted. A change in another folder is not seen. Null if no shell command was captured.",
           "type": ["array", "null"],
           "items": {"type": "string"}
         },
@@ -384,7 +384,7 @@
           "type": ["boolean", "null"]
         },
         "fully_known": {
-          "description": "Whether the changes the step made are known. It says nothing about what a shell step read; see reads_recorded.",
+          "description": "Whether the changes the step made are known. If it is true and changes is null, the step changed at most one file: the one that target names, or the registry file that belongs to the tool. It says nothing about what a shell step read; see reads_recorded.",
           "type": "boolean"
         },
         "unknown_reasons": {
@@ -423,7 +423,7 @@
       ]
     },
     "changes": {
-      "description": "What a shell step changed in the watched folders, from its capture record. Null for other tools, and for a shell step without a record, which is never fully known. A command that was refused and never ran has empty lists, not null. If the step is not fully known, the lists may be wrong or incomplete.",
+      "description": "What the step changed, from its capture record. For a shell step: the changes in the watched folders. For a call of a document server (doc_render): the files that its result names, with page images and backups under added and a recalculated workbook under changed. Null for every other tool. Null also for a shell step without a record, and for a document server's step if it is not known what it wrote; neither is ever fully known. A call that was refused and never ran, or that wrote no file, has empty lists, not null. If the step is not fully known, the lists may be wrong or incomplete.",
       "type": ["object", "null"],
       "additionalProperties": false,
       "required": ["added", "changed", "deleted", "generated", "uncredited"],

@@ -19,6 +19,8 @@ OLD_EVENTS = ["task_opened", "brief", "hop_run", "hop_result", "gate", "correcti
 NEW_EVENTS = ["hop_steps", "orchestrator_run"]
 FIX_COUNTS = ["unsupported_claims_fixed", "deliverable_faults_fixed", "process_errors_fixed"]
 PLACES = ["fault_at", "needed_info_at"]
+# Tools whose steps have changes.
+DOC_TOOLS = ("mcp__doc_render__render_document", "mcp__doc_render__recalculate_spreadsheet")
 # What each v0.1 event gains and loses; events not listed are unchanged.
 ADDED = {"hop_run": ["context"], "hop_result": ["checks"], "correction": FIX_COUNTS + PLACES,
          "outcome": FIX_COUNTS}
@@ -51,6 +53,7 @@ EXPECTED_FAILURE = {
     "bad_source.jsonl": "enum",
     "changed_file_bad_sha256.jsonl": "pattern",
     "changed_file_carries_contents.jsonl": "additionalProperties",
+    "changes_missing_list.jsonl": "required",
     "check_bad_result.jsonl": "enum",
     "check_item_bad_result.jsonl": "enum",
     "check_item_carries_output.jsonl": "additionalProperties",
@@ -325,10 +328,16 @@ def test_valid_step_lists_agree_with_themselves():
         read = set(data["session_ids"]) - set(data["missing_session_ids"])
         assert {step["session_id"] for step in steps} <= read
         for step in steps:
-            if step["tool"] != "Bash":
+            if step["tool"] not in ("Bash", *DOC_TOOLS):
                 assert step["changes"] is None
             elif step["changes"] is None:
                 assert step["fully_known"] is False
+
+
+def test_valid_doc_render_steps_show_each_case():
+    steps = [step for data in step_lists() for step in data["steps"] if step["tool"] in DOC_TOOLS]
+    cases = {(step["fully_known"], None if step["changes"] is None else bool(step["changes"]["added"])) for step in steps}
+    assert cases == {(True, True), (True, False), (False, True), (False, None)}
 
 
 def test_valid_context_figures_add_up():

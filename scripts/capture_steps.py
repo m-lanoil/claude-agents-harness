@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Record which files each shell command of a session adds, changes or deletes.
+"""Record which files each shell command and each doc_render call of a session changes.
 
 As a Claude Code hook (the hook's JSON input on stdin):
   python3 scripts/capture_steps.py --root <dir> [--root <dir> ...]
       [--optional-root <dir> ...] [--shared <dir or prefix*> ...]
       [--background-script <file>] [--excluded-commands [<pattern> ...]]
-List the Bash calls of a session whose effect on files is not fully known:
+List the Bash calls (not the doc_render calls) of a session whose effect on files is not fully known:
   python3 scripts/capture_steps.py --check <transcript>
 Standard library only. Runs from any working directory.
 Exit codes: as a hook always 0; --check: 0 every call fully known, 1 not, 2 bad input.
 
 Hook events and tools:
-  PreToolUse, PostToolUse, PostToolUseFailure   Bash, Write, Edit, NotebookEdit
+  PreToolUse, PostToolUse, PostToolUseFailure   Bash, Write, Edit, NotebookEdit, and where the
+                                                session has them the tools of doc_render
   PostToolBatch                                 no matcher
 Before a Bash command the folders named by --root are listed (no file is read). After it they
 are listed again, the two lists are compared, and one JSON line is appended to
@@ -29,6 +30,10 @@ logs/steps/<session_id>.jsonl:
   outside_sandbox   whether the command ran outside the shell's lock (the sandbox); null if that
                is not certain, or if the command was refused or may not have run
   watched_folders   the folders that were compared; null if they were not
+A doc_render call that succeeded gets a line of the same form with one more field, "tool". No folder
+is compared for it: its result names the files it wrote, and they are hashed right after the call.
+"added" has the page images or the backup, "changed" the recalculated workbook. capture is failed if
+a file is not where the server writes, or cannot be hashed. Any other doc_render call gets no line.
 Paths are relative to the repo root ("." is the repo itself), or start with the root's folder
 name outside it. The command text, its output, file contents and the --excluded-commands patterns
 are never written.
@@ -55,7 +60,12 @@ null too.
 
 Overlaps: while a Bash command is open, a second one of the same session is refused. Commands
 of other sessions that use this hook are recorded as overlaps. A Write, Edit or NotebookEdit
-call that ran at the same time is recorded as one if its target is among the changes.
+call that ran at the same time is recorded as one if its target is among the changes. So is a
+doc_render call if one of the changes lies where its server writes: the topic's build/render or
+build/backup folder, the workbook that is recalculated, the .recalc_* folder beside it, or a
+doc_render_* folder for temporary files. Such a call counts as running until its result shows that
+it is over (doc_effect_known), because the server goes on after a timeout or an interrupt, but not
+longer than OPEN_LIMIT.
 
 Processes left behind: a command whose text has a sign of one (the "&" operator, nohup, setsid,
 disown) gets capture "failed" with code "left_process", unless it was refused. The signs are
@@ -94,6 +104,17 @@ SESSION_ID = r"[A-Za-z0-9-]{1,64}"
 TOOL_USE_ID = r"[A-Za-z0-9_-]{1,128}"
 COMMAND_TOOL = "Bash"
 FILE_TOOLS = ("Write", "Edit", "NotebookEdit")
+RENDER_TOOL = "mcp__doc_render__render_document"
+RECALCULATE_TOOL = "mcp__doc_render__recalculate_spreadsheet"
+DOC_TOOLS = (RENDER_TOOL, RECALCULATE_TOOL)
+DOC_RESULT_KEYS = {RENDER_TOOL: ("pages", "truncated"), RECALCULATE_TOOL: ("formulas", "backup")}
+# How the errors begin that servers/doc_render/server.py raises before it writes a file into output/.
+DOC_STOPPED = (
+    "Refused: ", "soffice is not installed", "pdftoppm is not installed", "soffice exceeded ",
+    "pdftoppm exceeded ", "soffice failed: ", "pdftoppm failed: ", "LibreOffice produced no output",
+)
+# The exception: recalculate_spreadsheet can also raise this one after it wrote the backup.
+DOC_TOO_LARGE = "Refused: the file is too large"
 CHUNK = 1024 * 1024
 # Text that would hide an "&" operator from BACKGROUND: an escaped character, as in "\>&", and the
 # zsh number range, as in "<1-9>&".
@@ -181,6 +202,33 @@ def runs_script(command, script):
             and same_path(Path(words[1]), Path(script).expanduser()))
 
 
+def content_text(content):
+    """The text of a tool result: a string, or a list of content blocks."""
+    if isinstance(content, str):
+        return content
+    parts = content if isinstance(content, list) else []
+    return "".join(part["text"] for part in parts if isinstance(part, dict) and isinstance(part.get("text"), str))
+
+
+def doc_result(tool, text):
+    """What a doc_render call that succeeded returned; None for any other result text."""
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) and all(key in value for key in DOC_RESULT_KEYS[tool]) else None
+
+
+def doc_effect_known(tool, text):
+    """Whether the result text of a doc_render call shows that the call is over, and that it wrote
+    either everything or no file into output/. Any other text, such as a timeout or an error that
+    the server did not expect, leaves that open."""
+    error = text[len("Error: "):] if text.startswith("Error: ") else text
+    if error.startswith(DOC_STOPPED):
+        return not (tool == RECALCULATE_TOOL and error.startswith(DOC_TOO_LARGE))
+    return doc_result(tool, text) is not None
+
+
 # ---------------------------------------------------------------------------
 # Roots
 # ---------------------------------------------------------------------------
@@ -204,6 +252,19 @@ def below(path, folder):
 def join(label, name):
     """The recorded form of a path inside a folder. The repo root itself has the label "."."""
     return name if label == "." else f"{label}/{name}"
+
+
+def doc_writes(tool, text, repo_root):
+    """{"path", "places"} of a doc_render call on the file that text names: its path in the repo, and
+    where the server writes (a * at the end makes a prefix). None if the server refuses the file."""
+    inner = below((repo_root / text).resolve(), repo_root / "output")
+    parts = inner.split("/") if inner else []
+    if len(parts) < 3:  # not <area>/<topic>/<file>
+        return None
+    build = f"output/intermediate_outputs/{parts[1]}/build"
+    path, folder = join("output", inner), join("output", "/".join(parts[:-1]))
+    places = [f"{build}/render"] if tool == RENDER_TOOL else [f"{build}/backup", path, f"{folder}/.recalc_*"]
+    return {"path": path, "places": places}
 
 
 class Roots:
@@ -317,6 +378,21 @@ def inside(label, folder):
     return label == folder or label.startswith(folder + "/")
 
 
+def in_place(label, place):
+    if place.endswith("*"):
+        return label.startswith(place[:-1])
+    return inside(label, place) or inside(place, label)
+
+
+def may_have_made(call, touched):
+    """Whether an overlapping call may have made one of the changes. touched: casefolded labels."""
+    if "places" in call:
+        places = [place.casefold() for place in call["places"]]
+        return any("/doc_render_" in label or any(in_place(label, place) for place in places) for label in touched)
+    target = call.get("path")
+    return target is None or any(inside(target.casefold(), label) for label in touched)
+
+
 def differences(before, after):
     """Sorted labels (added, changed, deleted)."""
     added = sorted(label for label in after if label not in before)
@@ -364,12 +440,34 @@ def describe(label, found_signature, path, errors):
     return entry
 
 
+def describe_written(text, place, repo_root, errors):
+    """The record entry of a file that a doc_render call wrote, or None if text names no file in
+    place, a label. What is wrong with the file is added to errors."""
+    path = label = None
+    if isinstance(text, str):
+        path = Path(text)
+        path = path.parent.resolve() / path.name
+        label = below(path, repo_root)
+    if label is None or not inside(label.casefold(), place.casefold()):
+        errors.append({"code": "unexpected_path"})
+        return None
+    try:
+        if path.is_file() and not path.is_symlink():
+            return describe(label, signature("file", os.stat(path, follow_symlinks=False)), path, errors)
+    except OSError:
+        pass  # removed, or not readable
+    errors.append({"code": "no_such_file", "path": label})
+    return {"path": label, "type": None, "size": None, "sha256": None}
+
+
 # ---------------------------------------------------------------------------
 # State of open calls: logs/steps/open/<session_id>.<kind>...json
 #   command     the session's open Bash command; created exclusively, so there is at most one
 #   snapshot    the folders before that command, the overlaps known at its start, and the
 #               earlier calls that may have left a process behind
 #   file.<id>   an open Write, Edit or NotebookEdit call
+#   doc.<id>    a doc_render call that may be running; ignored after OPEN_LIMIT, and left there if
+#               its result never showed that it is over
 #   note.<id>   a call that started while the session's command was open
 #   left.<id>   a command that may have left a process behind; ignored after a new prompt, and
 #               never removed
@@ -396,9 +494,9 @@ def read_json(path):
 
 
 def reference(state):
-    """How an overlapping call is named in a record."""
+    """How an overlapping call is named in a record, with the places that overlaps() needs."""
     named = {key: state.get(key) for key in ("session_id", "tool_use_id", "tool")}
-    return {**named, **{key: state[key] for key in ("path", "may_leave_process") if key in state}}
+    return {**named, **{key: state[key] for key in ("path", "places", "may_leave_process") if key in state}}
 
 
 class Hook:
@@ -437,7 +535,8 @@ class Hook:
 
     def abandoned(self, path, state):
         """Whether the call of a state file can no longer be running."""
-        if state.get("session_id") == self.session and self.of_another_prompt(state):
+        own = state.get("session_id") == self.session and state.get("tool") not in DOC_TOOLS
+        if own and self.of_another_prompt(state):  # the doc_render server does not stop with the prompt
             return True
         try:
             written = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
@@ -540,7 +639,7 @@ class Hook:
             if path != self.command_path:
                 overlaps.append(reference(state))
                 self.leave_note(path, state, mine)
-        overlaps += [reference(state) for _, state in self.others("*.file.*.json")]
+        overlaps += [reference(state) for kind in ("file", "doc") for _, state in self.others(f"*.{kind}.*.json")]
         snapshot, _ = take_snapshot(self.roots())
         write_json(self.snapshot_path, {"tool_use_id": mine["tool_use_id"], "overlaps": overlaps,
                                         "earlier": earlier, **snapshot})
@@ -553,9 +652,19 @@ class Hook:
             label = self.roots().label(Path(target))
             if label is None:
                 return
-        mine = self.state(path=label)
+        self.open_call("file", path=label)
+
+    def before_doc_tool(self, tool):
+        target = self.tool_input().get("file_path")
+        writes = doc_writes(tool, target, self.repo_root) if isinstance(target, str) else {"path": None}
+        if writes is not None:
+            self.open_call("doc", **writes)
+
+    def open_call(self, kind, **fields):
+        """Note a call that is no command as open, also for the commands that are open now."""
+        mine = self.state(**fields)
         self.open.mkdir(parents=True, exist_ok=True)
-        write_json(self.open / f"{self.session}.file.{mine['tool_use_id']}.json", mine)
+        write_json(self.open / f"{self.session}.{kind}.{mine['tool_use_id']}.json", mine)
         for path, state in self.others("*.command.json"):
             self.leave_note(path, state, mine)
 
@@ -564,8 +673,38 @@ class Hook:
     def after_file_tool(self, call_id):
         (self.open / f"{self.session}.file.{call_id}.json").unlink(missing_ok=True)
 
+    def after_doc_tool(self, tool, call_id, content):
+        text = content_text(content)
+        if not doc_effect_known(tool, text):
+            return
+        path = self.open / f"{self.session}.doc.{call_id}.json"
+        state = read_json(path)
+        try:
+            path.unlink()  # before the files are read, so that it is no overlap of a later command
+        except FileNotFoundError:
+            return  # the hook of the other event has closed the call, or no before hook ran
+        returned = doc_result(tool, text)
+        if state and returned is not None:
+            self.record_doc_call(tool, state, returned)
+
+    def record_doc_call(self, tool, state, returned):
+        target, errors = state.get("path"), []
+        if target is None:
+            self.record(state, "succeeded", [{"code": "unknown_target"}], tool=tool)
+            return
+        place = state["places"][0]  # the folder of the images or of the backup, see doc_writes()
+        if tool == RENDER_TOOL:
+            pages = returned["pages"]
+            written = {"added": [(page, place) for page in (pages if isinstance(pages, list) else [None])], "changed": []}
+        else:
+            written = {"added": [(returned["backup"], place)], "changed": [(str(self.repo_root / target), target)]}
+        entries = {key: [describe_written(text, where, self.repo_root, errors) for text, where in files]
+                   for key, files in written.items()}
+        self.record(state, "succeeded", errors, tool=tool,
+                    **{key: [entry for entry in found if entry] for key, found in entries.items()})
+
     def overlaps(self, call_id, known, touched):
-        """The overlaps to record. A file tool counts only if its target is among the changes."""
+        """The overlaps to record: the calls that may have made one of the changes."""
         for path in sorted(self.open.glob(f"{self.session}.note.*.json")):
             note = read_json(path)
             if note and note.get("for") in (None, call_id):
@@ -573,10 +712,9 @@ class Hook:
         touched = [label.casefold() for label in touched]
         kept = []
         for other in known:
-            target = other.get("path")
-            harmless = target is not None and not any(inside(target.casefold(), label) for label in touched)
-            if not harmless and other not in kept:
-                kept.append(other)
+            named = {key: value for key, value in other.items() if key != "places"}
+            if may_have_made(other, touched) and named not in kept:
+                kept.append(named)
         return kept
 
     def after_command(self, call_id, result, errors):
@@ -629,6 +767,10 @@ class Hook:
         command = read_json(self.command_path)
         if command and command.get("tool_use_id") in ids:
             self.after_command(command["tool_use_id"], "unknown", [])
+        for call in calls if ids else []:
+            call_id = call.get("tool_use_id") if isinstance(call, dict) else None
+            if isinstance(call_id, str) and re.fullmatch(TOOL_USE_ID, call_id) and call.get("tool_name") in DOC_TOOLS:
+                self.after_doc_tool(call["tool_name"], call_id, call.get("tool_response"))
 
     # -- dispatch -----------------------------------------------------------
 
@@ -658,6 +800,8 @@ class Hook:
             return self.before_command()
         elif event == "PreToolUse" and tool in FILE_TOOLS:
             self.before_file_tool()
+        elif event == "PreToolUse" and tool in DOC_TOOLS:
+            self.before_doc_tool(tool)
         elif event in ("PostToolUse", "PostToolUseFailure") and tool == COMMAND_TOOL:
             result, errors = self.outcome()
             if errors or self.leaves_process():  # interrupted and background: it may still run
@@ -665,6 +809,9 @@ class Hook:
             self.after_command(self.call_id(), result, errors)
         elif event in ("PostToolUse", "PostToolUseFailure") and tool in FILE_TOOLS:
             self.after_file_tool(self.call_id())
+        elif event in ("PostToolUse", "PostToolUseFailure") and tool in DOC_TOOLS:
+            field = "tool_response" if event == "PostToolUse" else "error"
+            self.after_doc_tool(tool, self.call_id(), self.payload.get(field))
         return None
 
 

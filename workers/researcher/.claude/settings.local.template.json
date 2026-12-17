@@ -11,6 +11,8 @@
       "mcp__docs_fetcher__get_fetch_stats"
     ],
     "deny": [
+      "Bash",
+      "Monitor",
       "Edit(/<YOUR_PROJECT_ROOT>/CLAUDE.md)",
       "Edit(/<YOUR_PROJECT_ROOT>/README.md)",
       "Edit(/<YOUR_PROJECT_ROOT>/docs/**)",

@@ -42,7 +42,9 @@ four events in place and never duplicates them; other lines of the file are kept
   compacted, false if none was, and null if that is not known because a transcript was not read.
   hop_steps has the step list of trace_steps.py. It is not complete if a session is not known or has
   not ended. Folders outside the repo are named as in the --root and --optional-root options of the
-  capture hook, read from the settings in the worker's folder.
+  capture hook, read from the settings in the worker's folder. Whether a call of a document skill
+  is fully known depends on those settings (skill_shell_off) and on the files of the plugin version
+  that was loaded, both read at hop close.
 - hop_result: the section scan of coordinator/acceptance.py (case-insensitive substring of the
   deliverable's text). acceptance is "pass" when the deliverable exists and no section is
   missing, else "fail", unless --acceptance is given. gaps come from the last result entry of
@@ -90,6 +92,7 @@ REGISTRY_DIR = Path("servers") / "docs_fetcher"
 SETTINGS_FILES = ("settings.local.json", "settings.json")
 CAPTURE_SCRIPT = "capture_steps.py"
 PROJECT_DIR = "${CLAUDE_PROJECT_DIR}"
+SKILL_SHELL_KEY = "disableSkillShellExecution"
 # Reasons of a step list that also leave it open whether a session was compacted.
 UNREAD = ("session_not_known", "missing_transcript", "unreadable_transcript")
 
@@ -235,8 +238,31 @@ def parse_time(text, flag, parser):
 
 
 # ---------------------------------------------------------------------------
-# Folders that the capture hook watches
+# What the settings of a session's folder say
 # ---------------------------------------------------------------------------
+
+def read_settings(session_dir):
+    """[(file name, settings)] of the settings files in session_dir; None for one that cannot be read."""
+    found = []
+    for name in SETTINGS_FILES:
+        path = Path(session_dir) / ".claude" / name
+        if path.is_file():
+            try:
+                found.append((name, json.loads(path.read_text(encoding="utf-8"))))
+            except (OSError, ValueError):
+                found.append((name, None))
+    return found
+
+
+def skill_shell_off(session_dir):
+    """Whether the settings there turn off the shell commands in skills. Every file that has the key
+    must say so, and every file must be readable, so no order of the files is assumed."""
+    files = [settings for _, settings in read_settings(session_dir)]
+    if not all(isinstance(settings, dict) for settings in files):
+        return False
+    values = [settings[SKILL_SHELL_KEY] for settings in files if SKILL_SHELL_KEY in settings]
+    return bool(values) and all(value is True for value in values)
+
 
 def capture_options(settings):
     """The options of every capture hook in a settings object, one list per hook."""
@@ -259,13 +285,8 @@ def watched_folders(session_dir, repo_root):
     """{name: folder} of the folders outside the repo that the capture hook watches in sessions
     started in session_dir, as its settings there say. The names are those of the capture records."""
     required, optional = [], []
-    for name in SETTINGS_FILES:
-        path = Path(session_dir) / ".claude" / name
-        if not path.is_file():
-            continue
-        try:
-            settings = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+    for name, settings in read_settings(session_dir):
+        if settings is None:
             warn(f"{name} in the session's folder cannot be read; its watched folders are not known")
             continue
         for options in capture_options(settings):
@@ -316,13 +337,14 @@ def compacted_from(step_list, context):
     return None if any(reason in UNREAD for reason in step_list["incomplete_reasons"]) else False
 
 
-def read_sessions(session_ids, folders, repo_root, watched=None, window_tokens=None, sessions_known=True):
+def read_sessions(session_ids, folders, repo_root, watched=None, window_tokens=None, sessions_known=True,
+                  skills_inert=False):
     """The SessionRun of these sessions. Figures, context and steps come from the same reading of the
     transcripts, so a session that is still being written cannot make them differ.
 
     folders: where the transcripts may be. watched: see watched_folders(). sessions_known: False if
-    the run may have had a session that is not in session_ids."""
-    run = trace_steps.build(session_ids, folders, repo_root, watched, window_tokens, sessions_known)
+    the run may have had a session that is not in session_ids. skills_inert: see skill_shell_off()."""
+    run = trace_steps.build(session_ids, folders, repo_root, watched, window_tokens, sessions_known, skills_inert)
     missing = list(run.step_list["missing_session_ids"])
     tally = summary.Tally()
     for rows, subagents in run.transcripts.values():
@@ -684,7 +706,8 @@ def main(argv=None):
         brief["data"] = brief_data(args, repo_root, brief_text)
         session_ids, reasons = hop_sessions(args, record)
         run = read_sessions(session_ids, folders, repo_root, watched_folders(session_dir, repo_root),
-                            args.context_window, sessions_known=not reasons)
+                            args.context_window, sessions_known=not reasons,
+                            skills_inert=skill_shell_off(session_dir))
         checks = [check_registration(run, repo_root)]
         broken = broken_rules(run.figures, run.step_list, checks)
         difference = call_difference(run.figures, run.step_list)

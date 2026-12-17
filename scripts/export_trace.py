@@ -251,11 +251,14 @@ def task_mode(events):
 def session_events(args, sessions, folders, repo_root, header, validator):
     """One SESSION_EVENT per session of find_sessions(). header: the header fields that all share."""
     repo_root = Path(repo_root).resolve()
-    events, watched = [], {}
+    events, settings = [], {}
     for session_id, (_, started_in) in sessions.items():
-        if started_in not in watched:
-            watched[started_in] = hop_close.watched_folders(started_in, repo_root)
-        run = hop_close.read_sessions([session_id], folders, repo_root, watched[started_in], args.context_window)
+        if started_in not in settings:
+            settings[started_in] = (hop_close.watched_folders(started_in, repo_root),
+                                    hop_close.skill_shell_off(started_in))
+        watched, skills_inert = settings[started_in]
+        run = hop_close.read_sessions([session_id], folders, repo_root, watched, args.context_window,
+                                      skills_inert=skills_inert)
         for text in run.notes:
             note(f"orchestrator session {session_id}: {text}")
         if parse_ts(run.latest_ts) is None:

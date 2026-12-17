@@ -1281,3 +1281,33 @@ def test_a_dry_run_stops_on_a_leftover(run, env):
     env.write(rebuilt=env.hop(1, "2026-12-09T09:00:00Z", brief))
     code, _, err = run("--dry-run")
     assert code == 2 and "leftover: artifacts/" in err
+
+
+def loaded_skill(tmp_path, call_id, ts):
+    """A version of the document plugin whose skill starts nothing, and the line that names its folder."""
+    version = tmp_path / "plugins" / "document-skills" / "v1"
+    folder = version / "skills" / "pdf"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text("---\nname: pdf\n---\n", encoding="utf-8")
+    (version / ".claude-plugin").mkdir()
+    marketplace = {"name": "m", "plugins": [{"name": "document-skills", "source": "./"}]}
+    (version / ".claude-plugin" / "marketplace.json").write_text(json.dumps(marketplace), encoding="utf-8")
+    return version, {"type": "user", "isSidechain": False, "isMeta": True, "sourceToolUseID": call_id, "timestamp": ts,
+                     "message": {"role": "user", "content": [
+                         {"type": "text", "text": f"Base directory for this skill: {folder}\n\n{SECRET}"}]}}
+
+
+@pytest.mark.parametrize("settings, complete", [({"disableSkillShellExecution": True}, True), ({}, False)])
+def test_a_document_skill_of_an_orchestrator_session_is_judged_by_its_settings(run, env, settings, complete):
+    folder = env.repo / "workers" / "orchestrator" / ".claude"
+    folder.mkdir(parents=True)
+    (folder / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    skill = tool_use("toolu_s1", "Skill", "2026-12-09T10:01:00.000Z")
+    skill["message"]["content"][0]["input"] = {"skill": "document-skills:pdf"}
+    env.write([env.task_opened()])
+    _, line = loaded_skill(env.tmp, "toolu_s1", "2026-12-09T10:02:00.000Z")
+    rows = [skill, tool_result("2026-12-09T10:02:00.000Z", "toolu_s1"), line, *fetch_rows()[-1:]]
+    orchestrator_transcript(env, rows=rows)
+    code, _, err = run(*SESSION)
+    assert code == 0, err
+    assert session_runs(env)[0]["data"]["step_list"]["complete"] is complete

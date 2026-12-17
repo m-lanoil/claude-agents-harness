@@ -17,6 +17,7 @@
       "Skill(document-skills:xlsx)"
     ],
     "deny": [
+      "Monitor",
       "Edit(/<YOUR_PROJECT_ROOT>/CLAUDE.md)",
       "Edit(/<YOUR_PROJECT_ROOT>/README.md)",
       "Edit(/<YOUR_PROJECT_ROOT>/docs/**)",
@@ -59,7 +60,21 @@
       ],
       "denyWrite": [
         "<YOUR_PROJECT_ROOT>/workers/content/doc_env",
-        "<YOUR_PROJECT_ROOT>/workers/content/.mcp.json"
+        "<YOUR_PROJECT_ROOT>/workers/content/.mcp.json",
+        "/tmp/claude-<YOUR_UID>/s",
+        "/private/tmp/claude-<YOUR_UID>/s",
+        "/tmp/claude-<YOUR_UID>/-*",
+        "/private/tmp/claude-<YOUR_UID>/-*",
+        "/tmp/claude-<YOUR_UID>/bash-edit-diff",
+        "/private/tmp/claude-<YOUR_UID>/bash-edit-diff"
+      ],
+      "denyRead": [
+        "<YOUR_PROJECT_ROOT>/workers/content/kb"
+      ]
+    },
+    "network": {
+      "deniedDomains": [
+        "*"
       ]
     }
   },
@@ -67,6 +82,7 @@
     "<YOUR_PROJECT_ROOT>/CLAUDE.md"
   ],
   "autoMemoryEnabled": false,
+  "disableSkillShellExecution": true,
   "enabledPlugins": {
     "document-skills@anthropic-agent-skills": true
   },
@@ -77,5 +93,134 @@
         "repo": "anthropics/skills"
       }
     }
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|NotebookEdit|mcp__doc_render__render_document|mcp__doc_render__recalculate_spreadsheet",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/../../scripts/capture_steps.py",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}/../../output",
+              "--root",
+              "/tmp/claude-<YOUR_UID>",
+              "--optional-root",
+              "/tmp/claude",
+              "--optional-root",
+              "~/.npm/_logs",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/s",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/-*",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/bash-edit-diff",
+              "--excluded-commands"
+            ],
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|NotebookEdit|mcp__doc_render__render_document|mcp__doc_render__recalculate_spreadsheet",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/../../scripts/capture_steps.py",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}/../../output",
+              "--root",
+              "/tmp/claude-<YOUR_UID>",
+              "--optional-root",
+              "/tmp/claude",
+              "--optional-root",
+              "~/.npm/_logs",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/s",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/-*",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/bash-edit-diff",
+              "--excluded-commands"
+            ],
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash|Write|Edit|NotebookEdit|mcp__doc_render__render_document|mcp__doc_render__recalculate_spreadsheet",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/../../scripts/capture_steps.py",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}/../../output",
+              "--root",
+              "/tmp/claude-<YOUR_UID>",
+              "--optional-root",
+              "/tmp/claude",
+              "--optional-root",
+              "~/.npm/_logs",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/s",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/-*",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/bash-edit-diff",
+              "--excluded-commands"
+            ],
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "PostToolBatch": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/../../scripts/capture_steps.py",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}/../../output",
+              "--root",
+              "/tmp/claude-<YOUR_UID>",
+              "--optional-root",
+              "/tmp/claude",
+              "--optional-root",
+              "~/.npm/_logs",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/s",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/-*",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/bash-edit-diff",
+              "--excluded-commands"
+            ],
+            "timeout": 120
+          }
+        ]
+      }
+    ]
   }
 }

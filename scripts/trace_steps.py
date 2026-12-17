@@ -22,10 +22,22 @@ Steps:
   folder's name, if the session's records say that a folder of that name was watched. Any other
   path is "<redacted-path>". A URL has no user info and no fragment, and its query string is
   replaced by "<redacted-query>".
-- changes: as in the capture record, but everything below a folder named pytest-of-<user>, where
-  pytest keeps the files of its test runs, is one "generated" entry for that folder.
-- fully_known: for Bash, what the capture record says. For other tools, whether the tool is in
-  NO_FILE_TOOLS or ONE_FILE_TOOLS below.
+- changes: for Bash and for a doc_render call that succeeded, as in the capture record, but
+  everything below a folder named pytest-of-<user>, where pytest keeps the files of its test runs,
+  is one "generated" entry for that folder. A doc_render call that wrote no file has empty lists.
+- fully_known: for Bash, what the capture record says. For doc_render, whether the result shows what
+  the server wrote (doc_effect_known in capture_steps.py) and, if the call succeeded, what the capture
+  record says. For a Skill call, see below. For other tools, whether the tool is in NO_FILE_TOOLS or
+  ONE_FILE_TOOLS below.
+
+A Skill call is fully known if all of this holds:
+- It is one of DOCUMENT_SKILLS.
+- The caller of build() says that the session's settings turn off shell commands in skills.
+  hop_close.py and export_trace.py do, this command line does not.
+- Nothing of the version that was loaded runs by itself, such as a hook, a monitor or a server. The
+  transcript names its folder (SKILL_FOLDER), which is read now, not as it was in the session. Only
+  what is listed in PLUGIN_PARTS, PLUGIN_KEYS and SKILL_KEYS passes, so anything new makes the step not
+  fully known until it was looked at.
 
 Reasons why a list is not complete:
   step_not_fully_known          see the unknown_reasons of the steps
@@ -57,7 +69,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-from capture_steps import COMMAND_TOOL, TOOL_USE_ID, below, join, read_records
+from capture_steps import (
+    COMMAND_TOOL, DOC_TOOLS, TOOL_USE_ID, below, content_text, doc_effect_known, doc_result, join, read_records,
+)
 from summarize_transcripts import (
     SESSION_ID, UTC_TS, compactions, identifier, is_count, is_open, main_replies, read_jsonl,
 )
@@ -66,11 +80,34 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCS = "mcp__docs_fetcher__"
 MONITOR = "mcp__system_monitor__"
 AGENT_TOOL = "Agent"
+SKILL_TOOL = "Skill"
+# Skills that only give instructions to the model, unless something of them runs by itself.
+DOCUMENT_SKILLS = ("document-skills:pdf", "document-skills:docx", "document-skills:pptx", "document-skills:xlsx")
+# How the line begins with which Claude Code names the folder of a skill that it loads.
+SKILL_FOLDER = "Base directory for this skill: "
+# What may lie in a plugin's folder, next to texts (TEXT_FILES). Nothing here runs by itself.
+PLUGIN_PARTS = frozenset({".claude-plugin", "skills", "spec", "template", "LICENSE", ".gitignore", ".DS_Store",
+                          ".in_use", ".orphaned_at"})
+TEXT_FILES = (".md", ".txt")
+# Keys of plugin.json, and of a plugin's entry in marketplace.json, that start nothing.
+PLUGIN_KEYS = frozenset({
+    "$schema", "name", "displayName", "version", "description", "author", "homepage", "repository", "license",
+    "keywords", "metadata", "icon", "documentationUrl", "supportUrl", "privacyPolicyUrl", "termsOfServiceUrl",
+    "defaultEnabled", "engines", "network", "skills",
+})
+ENTRY_KEYS = PLUGIN_KEYS | {"source", "strict"}
+MARKETPLACE_KEYS = frozenset({"name", "owner", "metadata", "plugins"})
+# Fields at the top of a SKILL.md that start nothing.
+SKILL_KEYS = frozenset({
+    "name", "description", "when_to_use", "argument-hint", "arguments", "disable-model-invocation", "user-invocable",
+    "allowed-tools", "disallowed-tools", "model", "effort", "license", "compatibility", "metadata",
+})
+SKILL_FIELD = re.compile(r"([A-Za-z_-]+):(?: .*)?")
 
 # Tools that change no file. What Claude Code itself saves in its session folder does not count.
 NO_FILE_TOOLS = frozenset({
     "Read", "Grep", "Glob",
-    "WebFetch", "WebSearch",
+    "WebFetch", "WebSearch", "mcp__web_search__web_search",
     "ToolSearch", "AskUserQuestion", "TaskStop", "SubagentHandback",
     AGENT_TOOL,  # the subagent's own calls are steps of their own
     DOCS + "fetch_url", DOCS + "fetch_docs", DOCS + "search_docs", DOCS + "crawl_docs",
@@ -84,7 +121,8 @@ ONE_FILE_TOOLS = frozenset({
     DOCS + "add_library", DOCS + "add_cli", DOCS + "add_other_source",
 })
 PATH_FIELDS = {"Read": "file_path", "Write": "file_path", "Edit": "file_path",
-               "NotebookEdit": "notebook_path", "Grep": "path", "Glob": "path"}
+               "NotebookEdit": "notebook_path", "Grep": "path", "Glob": "path",
+               **dict.fromkeys(DOC_TOOLS, "file_path")}
 RESULT_URL_TOOLS = (DOCS + "fetch_docs", DOCS + "search_docs")
 
 REDACTED_PATH = "<redacted-path>"
@@ -182,6 +220,10 @@ def target_of(call, repo_root, folders):
         path = given.get(PATH_FIELDS[name])
         if not isinstance(path, str) or not path:
             return None
+        if name in DOC_TOOLS:  # its server starts at the repo root, and takes "~" for a folder there
+            if path.startswith("~"):
+                return REDACTED_PATH
+            path = str(repo_root / path)
         return recorded_path(on_disk(path, call["cwd"]), repo_root, folders)
     url = (call["answer"] or {}).get("url") if name in RESULT_URL_TOOLS else given.get("url")
     return clean_url(url) if isinstance(url, str) and url else None
@@ -211,14 +253,6 @@ def blocks(line, kind):
     return [block for block in content if isinstance(block, dict)] if isinstance(content, list) else []
 
 
-def result_text(block):
-    content = block.get("content")
-    if isinstance(content, str):
-        return content
-    parts = content if isinstance(content, list) else []
-    return "".join(part["text"] for part in parts if isinstance(part, dict) and isinstance(part.get("text"), str))
-
-
 def text_length(content):
     """Characters of a message's or result's content; None if a part of it is not text."""
     if content is None:
@@ -240,8 +274,22 @@ def json_object(text):
     return value if isinstance(value, dict) else None
 
 
+def skill_folders(rows):
+    """{tool_use_id: {folder}} of the skills that were loaded for a call."""
+    found = {}
+    for line in rows:
+        call_id, message = line.get("sourceToolUseID"), line.get("message")
+        if line.get("type") != "user" or line.get("isMeta") is not True or not isinstance(call_id, str):
+            continue
+        text = content_text(message.get("content")) if isinstance(message, dict) else ""
+        if text.startswith(SKILL_FOLDER):
+            found.setdefault(call_id, set()).add(text.split("\n")[0][len(SKILL_FOLDER):])
+    return found
+
+
 def read_calls(rows, subagent, reasons):
     """The distinct tool calls in the rows of one transcript file, each with its result."""
+    loaded = skill_folders(rows)
     results = {}
     for line in rows:
         for block in blocks(line, "user"):
@@ -268,8 +316,8 @@ def read_calls(rows, subagent, reasons):
                 "cwd": line.get("cwd"), "index": index, "message_id": line["message"].get("id"),
                 "sidechain": subagent or line.get("isSidechain") is True,
                 "result_line": result_line, "result": result,
-                "answer": json_object(result_text(result)) if result and name.startswith(DOCS) else None,
-                "reply": None, "estimate": None,
+                "answer": json_object(content_text(result.get("content"))) if result and name.startswith(DOCS) else None,
+                "skill_folders": loaded.get(call_id, set()), "reply": None, "estimate": None,
             }
     return calls
 
@@ -339,7 +387,7 @@ def result_of(call, records):
 
 
 def record_reasons(records):
-    """Codes for why the effect of a command with these records is not fully known. It is empty
+    """Codes for why the effect of a call with these records is not fully known. It is empty
     exactly when problems() of capture_steps.py is."""
     if not records:
         return ["no_record"]
@@ -399,8 +447,9 @@ def fold_test_folders(changes):
     return kept
 
 
-def shell_effect(call, result, records):
-    """(changes, outside_sandbox, reasons why they are not fully known) of a Bash call."""
+def recorded_effect(call, result, records):
+    """(changes, outside_sandbox, reasons why they are not fully known) of a call that the capture
+    hook records."""
     reasons = record_reasons(records)
     found = [changes_of(record) for record in records]
     if None in found:
@@ -420,9 +469,86 @@ def shell_effect(call, result, records):
     return no_changes(), outside, []
 
 
-def effect(call, result, records):
+def doc_reasons(call, result):
+    """Why it is not fully known what a doc_render call wrote; [] if it is."""
+    if result == "refused":  # for "user-rejected" see recorded_effect()
+        return ["may_have_run"] if denial(call) == USER_REJECTED else []
+    if call["result"] is None:
+        return ["no_result"]
+    return [] if doc_effect_known(call["name"], content_text(call["result"].get("content"))) else ["unclear_result"]
+
+
+def doc_effect(call, result, records):
+    """As recorded_effect(), for a doc_render call. Only a call that succeeded needs a record."""
+    reasons = doc_reasons(call, result)
+    if reasons:
+        return None, None, reasons
+    if result == "refused" or doc_result(call["name"], content_text(call["result"].get("content"))) is None:
+        return no_changes(), None, []
+    return recorded_effect(call, result, records)
+
+
+def plugin_starts_nothing(folder, plugin):
+    """Whether nothing in a plugin's folder runs by itself. Raises OSError or ValueError if a file
+    cannot be read."""
+    if not all(path.name in PLUGIN_PARTS or path.name.endswith(TEXT_FILES) for path in folder.iterdir()):
+        return False
+    manifests = folder / ".claude-plugin"
+    try:
+        manifest = json.loads((manifests / "plugin.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        manifest = {}  # then the marketplace entry is the manifest
+    marketplace = json.loads((manifests / "marketplace.json").read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict) or not isinstance(marketplace, dict) or not isinstance(marketplace.get("plugins"), list):
+        return False
+    entries = [entry for entry in marketplace["plugins"] if isinstance(entry, dict) and entry.get("name") == plugin]
+    # With another source, the plugin's folder would not be the one that holds this marketplace.json.
+    return (len(entries) == 1 and entries[0].get("source") == "./" and entries[0].keys() <= ENTRY_KEYS
+            and manifest.keys() <= PLUGIN_KEYS and marketplace.keys() <= MARKETPLACE_KEYS)
+
+
+def skill_starts_nothing(path):
+    """Whether the fields at the top of a SKILL.md are all in SKILL_KEYS. This is no YAML parser: what
+    is not plainly "key: value", or an indented line below one, does not pass."""
+    parts = ("\n" + path.read_text(encoding="utf-8")).split("\n---\n", 2)
+    if len(parts) != 3 or parts[0]:
+        return False
+    below_key = False
+    for line in parts[1].splitlines():
+        if not line.strip() or (below_key and line.startswith((" ", "\t"))):
+            continue
+        field = SKILL_FIELD.fullmatch(line)
+        if field is None or field.group(1) not in SKILL_KEYS:
+            return False
+        below_key = True
+    return True
+
+
+def skill_reasons(call, result):
+    """Why a call of one of DOCUMENT_SKILLS is not fully known; [] if it is."""
+    if result == "refused" and denial(call) != USER_REJECTED:
+        return []
+    if result == "unknown":
+        return ["no_result"]
+    plugin, skill = call["input"]["skill"].split(":")
+    folders = [Path(text) for text in call["skill_folders"]]
+    # <plugin folder>/<version>/skills/<name>
+    if len(folders) != 1 or not folders[0].is_absolute() or folders[0].parts[-2:] != ("skills", skill):
+        return ["skill_version_not_named"]
+    try:
+        inert = plugin_starts_nothing(folders[0].parent.parent, plugin) and skill_starts_nothing(folders[0] / "SKILL.md")
+    except (OSError, ValueError):
+        return ["skill_not_readable"]
+    return [] if inert else ["skill_may_run_something"]
+
+
+def effect(call, result, records, skill_shell_off):
     if call["name"] == COMMAND_TOOL:
-        return shell_effect(call, result, records)
+        return recorded_effect(call, result, records)
+    if call["name"] in DOC_TOOLS:
+        return doc_effect(call, result, records)
+    if call["name"] == SKILL_TOOL and skill_shell_off and call["input"].get("skill") in DOCUMENT_SKILLS:
+        return None, None, skill_reasons(call, result)
     if call["name"] == AGENT_TOOL and call["input"].get("isolation"):
         return None, None, ["agent_isolation"]  # makes a copy of the repo
     if call["name"] in NO_FILE_TOOLS:
@@ -560,9 +686,11 @@ def context_session(session_id, rows, replies, calls, window_tokens):
 
 def common_folders(records):
     """The folders watched in every captured command. None if no capture ran, or if a record of a
-    command that ran does not say which folders were watched."""
+    command that ran does not say which folders were watched. For a doc_render call none are."""
     lists = []
     for record in records:
+        if record.get("tool") in DOC_TOOLS:
+            continue
         folders = record.get("watched_folders")
         if isinstance(folders, list):
             lists.append([folder for folder in folders if isinstance(folder, str)])
@@ -571,9 +699,9 @@ def common_folders(records):
     return [folder for folder in lists[0] if all(folder in others for others in lists)] if lists else None
 
 
-def make_step(call, session_id, records, repo_root, folders):
+def make_step(call, session_id, records, repo_root, folders, skill_shell_off):
     result = result_of(call, records)
-    changes, outside, reasons = effect(call, result, records)
+    changes, outside, reasons = effect(call, result, records, skill_shell_off)
     changes = fold_test_folders(changes)
     return {"session_id": session_id, "tool_use_id": call["id"], "reply": call["reply"],
             "sidechain": call["sidechain"], "ts": call["ts"], "tool": call["name"],
@@ -582,10 +710,12 @@ def make_step(call, session_id, records, repo_root, folders):
             "fully_known": not reasons, "unknown_reasons": reasons, "context_tokens_estimate": call["estimate"]}
 
 
-def build(session_ids, transcript_folders, repo_root, watched=None, window_tokens=None, sessions_known=True):
+def build(session_ids, transcript_folders, repo_root, watched=None, window_tokens=None, sessions_known=True,
+          skill_shell_off=False):
     """The Run of these sessions. transcript_folders: the folders that may hold their transcripts.
     watched: {name: folder} for folders outside the repo whose paths may be written. sessions_known:
-    False if the run may have had a session that is not in session_ids."""
+    False if the run may have had a session that is not in session_ids. skill_shell_off: True if the
+    settings of the sessions turn off shell commands in skills."""
     reasons, missing, steps, sessions, all_calls, all_records, transcripts = [], [], [], [], {}, [], {}
     if not session_ids or not sessions_known:
         reasons.append("session_not_known")
@@ -629,7 +759,7 @@ def build(session_ids, transcript_folders, repo_root, watched=None, window_token
         new.sort(key=lambda call: (call["order"], call["sidechain"], call["index"]))
         for call in new:
             all_calls[call["id"]] = call
-            step = make_step(call, session_id, records.get(call["id"], []), repo_root, folders)
+            step = make_step(call, session_id, records.get(call["id"], []), repo_root, folders, skill_shell_off)
             steps.append({"n": len(steps) + 1, **step})
             if lacks_transcript(call, step["result"], files, started):
                 reasons.append("missing_subagent_transcript")
