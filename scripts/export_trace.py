@@ -3,13 +3,15 @@
 
 Export (writes output/final_outputs/<topic>/export/<task_id>/):
   uv run --with jsonschema python3 scripts/export_trace.py --topic <topic> --task-id <id>
-      [--orchestrator-session <id> ...] [--denylist <file>] [--replace]
+      [--orchestrator-session <id> ...] [--context-window <tokens>] [--denylist <file>]
+      [--replace] [--dry-run]
       [--projects-root <dir>] [--orchestrator-dir <dir> ...] [--transcripts-dir <dir>]
 List candidate orchestrator transcripts (prints metadata only, writes nothing):
   python3 scripts/export_trace.py --list-candidates --since <time> --until <time>
       [--projects-root <dir>] [--orchestrator-dir <dir> ...] [--transcripts-dir <dir>]
-Exit codes: 0 exported, 2 bad invocation, invalid or conflicting events, missing denylist,
-or a cleaning leftover (nothing written).
+Exit codes: 0 exported, also if a step list is not complete or a check across the task gave a
+warning; 2 bad invocation, invalid or conflicting events, a broken rule, missing denylist, or a
+cleaning leftover (nothing written).
 
 Events: output/intermediate_outputs/<topic>/trace_live_<task_id>.jsonl and
 trace_rebuilt_<task_id>.jsonl are merged (a missing file is skipped; both missing stops).
@@ -19,6 +21,22 @@ same event_id are kept once; the same event_id with different content stops the 
 Events are sorted by ts, then hop (task-level events first), then file (live first) and
 line. Each event is cleaned as clean_trace.py --kind event does, and validated again.
 
+Orchestrator sessions: each --orchestrator-session gives one orchestrator_run event, with the figures
+and the step list of hop_close.read_sessions(). It goes into the bundle only, never into a trace
+file. Its event_id is derived from the task and the session, its ts is the session's last dated
+line, and its mode is that of the task_opened event, which the task must then have exactly once. It
+is placed by ts, but never before task_opened or after archived. A session that is still open is
+exported with a warning.
+
+Checks across the task: a hop with any of HOP_EVENTS must have each of them exactly once, and
+hop_close.broken_rules() must find nothing in a hop or an orchestrator session; otherwise the export
+stops. These only give a warning: a number of tool calls that differs from the number of steps, and a
+fault_at or needed_info_at that names a session, reply or step that the task does not have. Warnings
+go to stderr and into the manifest's "warnings", without any message text.
+
+--dry-run does all of this up to and including the leftover check, prints the same report and the
+size of events.jsonl, and writes nothing. It also runs if a bundle exists.
+
 Artifacts: for every *_ref of an event, the file at that repo-relative path is read. If its
 sha256 is still the ref's, a cleaned copy (clean_trace.py --kind text) is written to
 artifacts/<sha256 of the cleaned copy>. Otherwise no artifact is written and the manifest
@@ -27,8 +45,8 @@ lists the ref as "missing" (no such file, or a path that is redacted or outside 
 
 Cleaning: the denylist is logs/trace_denylist.txt unless --denylist; a missing file stops
 the export, an empty one is allowed. After cleaning, every bundle file is checked line by
-line for a denylisted name, any path form the cleaner redacts, the repo root or the home
-directory. Any hit stops the export and is reported by file and line number only.
+line for a denylisted name, the user name, any path form the cleaner redacts, the repo root or the
+home directory. Any hit stops the export and is reported by file and line number only.
 events.jsonl and manifest.json keep non-ASCII text as it is, except U+2028, U+2029 and U+0085,
 which are written as \\u escapes so that str.splitlines does not split a line there.
 
@@ -63,6 +81,7 @@ from pathlib import Path
 import clean_trace
 import hop_close
 import trace_event as trace
+import trace_steps
 from trace_event import Stop
 
 BUNDLE_FORMAT = 1
@@ -89,6 +108,8 @@ PLACEHOLDER_PROBE = "<_"
 SOURCES = (("trace_live", "trace_live_{}.jsonl"), ("trace_rebuilt", "trace_rebuilt_{}.jsonl"))
 # The events that a hop has once.
 HOP_EVENTS = ("brief", "hop_run", "hop_steps", "hop_result")
+SESSION_EVENT = "orchestrator_run"
+PLACE_FIELDS = ("fault_at", "needed_info_at")
 
 
 def note(text):
@@ -165,6 +186,9 @@ def merge(sources, task_id, validator):
             if event["task_id"] != task_id:
                 problems.append(f"{where}: task_id is not {task_id}")
                 continue
+            if event["event"] == SESSION_EVENT:
+                problems.append(f"{where}: an {SESSION_EVENT} event, which only the export makes")
+                continue
             event_id = event["event_id"]
             if event_id in seen:
                 first, first_where = seen[event_id]
@@ -193,23 +217,175 @@ def merge(sources, task_id, validator):
     return [event for _, event in merged], counts
 
 
-def warn_repeated_hop_events(events):
-    """Warn when one hop has two events of a type in HOP_EVENTS (different event_ids)."""
-    seen = {}
-    for event in events:
-        if event["event"] in HOP_EVENTS:
-            key = (event["event"], event["hop"])
-            seen[key] = seen.get(key, 0) + 1
-    for (name, hop), count in sorted(seen.items(), key=lambda item: (str(item[0][1]), item[0][0])):
-        if count > 1:
-            warn(f"hop {hop} has {count} {name} events with different event_ids")
-
-
 def count_by_type(events):
     counts = {}
     for event in events:
         counts[event["event"]] = counts.get(event["event"], 0) + 1
     return dict(sorted(counts.items()))
+
+
+# ---------------------------------------------------------------------------
+# Orchestrator sessions
+# ---------------------------------------------------------------------------
+
+def find_sessions(session_ids, places):
+    """{session id: (its transcript, the folder it was started in)}. places: see
+    orchestrator_folders(). Of several copies it is the one that hop_close.read_sessions() reads."""
+    started_in, found = dict(places), {}
+    for session_id in session_ids:
+        copies = trace_steps.copies_of(session_id, list(started_in))
+        if not copies:
+            raise Stop(f"orchestrator session {session_id}: no transcript file found")
+        found[session_id] = (copies[0], started_in[copies[0].parent])
+    return found
+
+
+def task_mode(events):
+    opened = [event for event in events if event["event"] == "task_opened"]
+    if len(opened) != 1:
+        raise Stop(f"the task has {len(opened)} task_opened events; with --orchestrator-session it needs "
+                   "exactly one, which gives the mode")
+    return opened[0]["mode"]
+
+
+def session_events(args, sessions, folders, repo_root, header, validator):
+    """One SESSION_EVENT per session of find_sessions(). header: the header fields that all share."""
+    repo_root = Path(repo_root).resolve()
+    events, watched = [], {}
+    for session_id, (_, started_in) in sessions.items():
+        if started_in not in watched:
+            watched[started_in] = hop_close.watched_folders(started_in, repo_root)
+        run = hop_close.read_sessions([session_id], folders, repo_root, watched[started_in], args.context_window)
+        for text in run.notes:
+            note(f"orchestrator session {session_id}: {text}")
+        if parse_ts(run.latest_ts) is None:
+            raise Stop(f"orchestrator session {session_id}: its transcript has no line with a readable time")
+        event = trace.header(SESSION_EVENT, hop=None, source="transcript", fidelity="recorded", ts=run.latest_ts,
+                             event_id=hop_close.event_id(args.task_id, session_id, SESSION_EVENT), **header)
+        event["data"] = {**run.figures, "step_list": run.step_list}
+        errors = trace.validation_errors(validator, event)
+        if errors:
+            for path, keyword, _ in errors:
+                print(f"  orchestrator session {session_id}: {path}: failed '{keyword}'", file=sys.stderr)
+            raise Stop(f"the event of orchestrator session {session_id} is invalid; nothing exported")
+        events.append(event)
+    return events
+
+
+def insert_by_time(events, new):
+    """events with new ones added by ts, but none before task_opened or after archived: the bundle's
+    readers expect those two first and last. An orchestrator session can end outside of them."""
+    names, moments = [event["event"] for event in events], [parse_ts(event["ts"]) for event in events]
+    first = names.index("task_opened") + 1
+    last = names.index("archived") if "archived" in names else len(events)
+    added = {}
+    for event in sorted(new, key=lambda event: parse_ts(event["ts"])):
+        place = sum(1 for moment in moments if moment <= parse_ts(event["ts"]))
+        added.setdefault(max(first, min(place, last)), []).append(event)
+    merged = []
+    for index in range(len(events) + 1):
+        merged += [*added.get(index, []), *events[index:index + 1]]
+    return merged
+
+
+# ---------------------------------------------------------------------------
+# Checks across the task
+# ---------------------------------------------------------------------------
+
+def hops_of(events):
+    """{hop: {event name: event}}; raise Stop if a hop does not have each of HOP_EVENTS once."""
+    hops = {}
+    for event in events:
+        if event["event"] in HOP_EVENTS:
+            hops.setdefault(event["hop"], {}).setdefault(event["event"], []).append(event)
+    hops = dict(sorted(hops.items(), key=lambda item: -1 if item[0] is None else item[0]))
+    problems = []
+    for hop, found in hops.items():
+        counts = [f"{len(found.get(name, []))} {name}" for name in HOP_EVENTS if len(found.get(name, [])) != 1]
+        if counts:
+            problems.append(f"hop {'null' if hop is None else hop} has {', '.join(counts)}")
+    if problems:
+        raise Stop(f"a hop must have each of {', '.join(HOP_EVENTS)} exactly once, but {'; '.join(problems)}. "
+                   "Run hop_close.py for it again; nothing exported")
+    return {hop: {name: event for name, (event,) in found.items()} for hop, found in hops.items()}
+
+
+class CheckedRun:
+    """A hop or an orchestrator session: what the checks and the report need of its events."""
+
+    def __init__(self, label, figures, step_list, checks):
+        self.label = label
+        self.figures = figures
+        self.step_list = step_list
+        self.checks = checks
+
+
+def checked_runs(hops, sessions):
+    """The CheckedRuns of hops_of() and session_events()."""
+    runs = [CheckedRun(f"hop {hop}", found["hop_run"]["data"], found["hop_steps"]["data"],
+                       found["hop_result"]["data"]["checks"]) for hop, found in hops.items()]
+    return runs + [CheckedRun(f"orchestrator session {event['data']['session_ids'][0]}", event["data"],
+                              event["data"]["step_list"], []) for event in sessions]
+
+
+def stop_on_broken_rules(runs):
+    broken = [(run, hop_close.broken_rules(run.figures, run.step_list, run.checks)) for run in runs]
+    broken = [(run, rules) for run, rules in broken if rules]
+    for run, rules in broken:
+        for text in rules:
+            print(f"  {run.label}: {text}", file=sys.stderr)
+    if broken:
+        raise Stop(f"events contradict each other in {', '.join(run.label for run, _ in broken)}; nothing exported")
+
+
+def place_warnings(events, runs):
+    """What the places in corrections name that the task does not have. The values are not shown."""
+    points, steps = {}, {}
+    for run in runs:
+        for session_id in run.step_list["session_ids"]:
+            points.setdefault(session_id, set())
+            steps.setdefault(session_id, set())
+        for session in (run.figures["context"] or {"sessions": []})["sessions"]:
+            points[session["session_id"]].update(point["n"] for point in session["points"])
+        for step in run.step_list["steps"]:
+            steps[step["session_id"]].add(step["n"])
+    found = []
+    for event in events:
+        if event["event"] != "correction":
+            continue
+        for field in PLACE_FIELDS:
+            place = event["data"][field]
+            if place is None:
+                continue
+            text = f"correction {event['event_id']}: {field} names a "
+            if place["session_id"] not in points:
+                found.append(text + "session that is neither of a hop nor given with --orchestrator-session")
+                continue
+            if place["reply"] is not None and place["reply"] not in points[place["session_id"]]:
+                found.append(text + "reply that its session does not have")
+            if place["step"] is not None and place["step"] not in steps[place["session_id"]]:
+                found.append(text + "step that does not belong to its session")
+    return found
+
+
+def task_warnings(events, runs, sessions):
+    """Every warning of the checks across the task."""
+    found = [f"orchestrator session {event['data']['session_ids'][0]} is still open; its step list is not complete"
+             for event in sessions if "session_open" in event["data"]["step_list"]["incomplete_reasons"]]
+    for run in runs:
+        difference = hop_close.call_difference(run.figures, run.step_list)
+        if difference:
+            found.append(f"{run.label}: {difference}")
+    return found + place_warnings(events, runs)
+
+
+def report_runs(runs):
+    """Print whether each step list is complete, and each check that did not pass."""
+    for run in runs:
+        print(f"{run.label}: step list {hop_close.list_state(run.step_list)}")
+        for check in run.checks:
+            if check["result"] in ("fail", "unknown"):
+                print(f"{run.label}: check {hop_close.check_state(check)}")
 
 
 # ---------------------------------------------------------------------------
@@ -469,30 +645,28 @@ def read_dismissals(path):
 
 
 def orchestrator_folders(args, repo_root):
+    """[(a folder with transcripts, the folder their sessions were started in)]"""
+    dirs = [Path(directory).resolve()
+            for directory in args.orchestrator_dirs or [Path(repo_root) / "workers" / "orchestrator"]]
     if args.transcripts_dir:
-        return [Path(args.transcripts_dir)]
-    dirs = args.orchestrator_dirs or [str(Path(repo_root) / "workers" / "orchestrator")]
-    folders = []
-    for directory in dirs:
-        folders += hop_close.project_folders(args.projects_root, Path(directory).resolve())
-    if not folders:
+        return [(Path(args.transcripts_dir), dirs[0])]
+    places = {folder: directory for directory in dirs
+              for folder in hop_close.project_folders(args.projects_root, directory)}
+    if not places:
         note("no transcript folder for the orchestrator directory under --projects-root")
-    return folders
+    return list(places.items())
 
 
-def cross_check(args, repo_root, folders, dismissals_path):
-    """The manifest's cross_check value. Raises Stop if a confirmed session has no transcript."""
-    if not args.sessions:
+def cross_check(sessions, repo_root, dismissals_path):
+    """The manifest's cross_check value. sessions: see find_sessions()."""
+    if not sessions:
         return {"ran": False, "sessions": [], "open_flags": [], "dismissed_flags": [],
                 "unmatched_dismissals": 0}
     decisions, skipped = live_decisions(repo_root)
     if skipped:
         note(f"{skipped} trace_live line(s) not readable as an event with a time; not used by the cross-check")
     flags = []
-    for session_id in args.sessions:
-        path = next((f / f"{session_id}.jsonl" for f in folders if (f / f"{session_id}.jsonl").is_file()), None)
-        if path is None:
-            raise Stop(f"orchestrator session {session_id}: no transcript file found")
+    for session_id, (path, _) in sessions.items():
         rows, bad = read_transcript(path)
         if bad:
             note(f"session {session_id}: {bad} line(s) not a JSON object, skipped")
@@ -505,7 +679,7 @@ def cross_check(args, repo_root, folders, dismissals_path):
     unmatched = sum(1 for flag_id in dismissals if flag_id not in flag_ids)
     if unmatched:
         note(f"{unmatched} dismissal(s) match no flag of this cross-check")
-    return {"ran": True, "sessions": list(args.sessions), "open_flags": open_flags,
+    return {"ran": True, "sessions": list(sessions), "open_flags": open_flags,
             "dismissed_flags": dismissed, "unmatched_dismissals": unmatched}
 
 
@@ -588,9 +762,13 @@ def build_parser():
     parser.add_argument("--task-id", help="<YYYY-MM-DD>-<short-slug>")
     parser.add_argument("--orchestrator-session", action="append", default=[], dest="sessions",
                         help="an orchestrator session the owner confirmed; repeat")
+    parser.add_argument("--context-window", type=int,
+                        help="size in tokens of the model's context window in the orchestrator sessions")
     parser.add_argument("--denylist", help="names to redact; default logs/trace_denylist.txt")
     parser.add_argument("--replace", action="store_true",
                         help="move an existing bundle aside instead of stopping")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="do everything except writing the bundle, and print its size")
     parser.add_argument("--list-candidates", action="store_true",
                         help="list orchestrator transcripts changed between --since and --until; write nothing")
     parser.add_argument("--since", help="list-candidates: start time, ISO 8601 (no offset = local time)")
@@ -611,7 +789,7 @@ def run_list_candidates(args, parser, repo_root):
     until = hop_close.parse_time(args.until, "--until", parser)
     if since > until:
         parser.error("--since is after --until")
-    folders = orchestrator_folders(args, repo_root)
+    folders = [folder for folder, _ in orchestrator_folders(args, repo_root)]
     print("session_id\tmodified_utc\tsize_bytes\tmain_user_lines")
     for session_id, modified, size, users in hop_close.list_candidates(folders, since, until):
         print(f"{session_id}\t{modified}\t{size}\t{users}")
@@ -625,6 +803,10 @@ def check_args(args, parser):
     for session_id in args.sessions:
         if not re.fullmatch(hop_close.SESSION_ID, session_id):
             parser.error("--orchestrator-session must be letters, digits and hyphens only")
+    if args.context_window is not None and args.context_window <= 0:
+        parser.error("--context-window must be a positive integer")
+    if args.transcripts_dir and len(args.orchestrator_dirs) > 1:
+        parser.error("--transcripts-dir takes one --orchestrator-dir, the folder its sessions were started in")
 
 
 def main(argv=None):
@@ -638,7 +820,8 @@ def main(argv=None):
     try:
         trace.check_ids(args.task_id, args.topic)
         export_root = repo_root / "output" / "final_outputs" / args.topic / "export"
-        if (export_root / args.task_id).exists() and not args.replace:
+        exists = (export_root / args.task_id).exists()
+        if exists and not args.replace and not args.dry_run:
             raise Stop(f"a bundle for {args.task_id} already exists; pass --replace to move it aside")
         denylist = Path(args.denylist) if args.denylist else repo_root / DENYLIST_PATH
         if not denylist.is_file():
@@ -649,14 +832,25 @@ def main(argv=None):
         topic_dir = trace.trace_dir(repo_root, args.topic)
         sources = [(label, topic_dir / pattern.format(args.task_id)) for label, pattern in SOURCES]
         events, counts = merge(sources, args.task_id, validator)
-        warn_repeated_hop_events(events)
+        hops = hops_of(events)
+        commit, dirty = trace.git_state(repo_root)
+
+        sessions, new = {}, []
+        if args.sessions:
+            places = orchestrator_folders(args, repo_root)
+            sessions = find_sessions(dict.fromkeys(args.sessions), places)
+            header = {"task_id": args.task_id, "mode": task_mode(events), "commit": commit, "dirty": dirty}
+            new = session_events(args, sessions, [folder for folder, _ in places], repo_root, header, validator)
+            events = insert_by_time(events, new)
+        runs = checked_runs(hops, new)
+        stop_on_broken_rules(runs)
+        warnings = task_warnings(events, runs, new)
+        for text in warnings:
+            warn(text)
 
         cleaner = clean_trace.Cleaner(repo_root, names)
         artifacts, files = build_artifacts(events, repo_root, cleaner)
-        folders = orchestrator_folders(args, repo_root) if args.sessions else []
-        checked = cross_check(args, repo_root, folders,
-                              topic_dir / f"trace_dismissed_{args.task_id}.txt")
-        commit, dirty = trace.git_state(repo_root)
+        checked = cross_check(sessions, repo_root, topic_dir / f"trace_dismissed_{args.task_id}.txt")
         exported_at = trace.utc_now()
 
         cleaned = clean_events(events, cleaner, validator)
@@ -674,11 +868,14 @@ def main(argv=None):
             "artifacts": artifacts,
             "denylist": {"used": bool(names), "entries": len(names)},
             "cross_check": checked,
+            "warnings": warnings,
         })
         files["events.jsonl"] = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in cleaned).encode("utf-8")
         files["manifest.json"] = (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
         literals = [str(Path.home()), *clean_trace.absolute_forms(repo_root)]
+        # A path that the cleaner left may have lost the user name in it, and must still be found.
+        literals += [cleaner.redact_names(literal) for literal in literals]
         hits = leftovers(files, cleaner, literals)
         if hits:
             for name, number in hits:
@@ -690,8 +887,10 @@ def main(argv=None):
         for name in ("events.jsonl", "manifest.json"):
             files[name] = escape_line_breaks(files[name])
 
-        stamp = re.sub(r"[^0-9TZ]", "", exported_at)
-        target, moved = write_bundle(export_root, args.task_id, files, stamp)
+        target, moved = export_root / args.task_id, None
+        if not args.dry_run:
+            stamp = re.sub(r"[^0-9TZ]", "", exported_at)
+            target, moved = write_bundle(export_root, args.task_id, files, stamp)
     except Stop as exc:
         print(f"export_trace.py: error: {exc}", file=sys.stderr)
         sys.exit(2)
@@ -701,7 +900,15 @@ def main(argv=None):
         statuses[entry["status"]] = statuses.get(entry["status"], 0) + 1
     if moved is not None:
         print(f"moved the previous bundle to {trace.repo_relative(moved, repo_root)}")
-    print(f"exported {len(events)} event(s) to {trace.repo_relative(target, repo_root)}")
+    place = trace.repo_relative(target, repo_root)
+    if args.dry_run:
+        print(f"dry run: {len(events)} event(s) for {place}; nothing written")
+        print(f"events.jsonl: {len(files['events.jsonl'])} bytes")
+        if exists:
+            note("a bundle for this task exists; a real export needs --replace")
+    else:
+        print(f"exported {len(events)} event(s) to {place}")
+    report_runs(runs)
     print("artifacts: " + (", ".join(f"{n} {s}" for s, n in sorted(statuses.items())) or "none"))
     if not checked["ran"]:
         print("cross-check: not run (no --orchestrator-session)")

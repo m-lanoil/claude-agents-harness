@@ -22,6 +22,8 @@ Steps:
   folder's name, if the session's records say that a folder of that name was watched. Any other
   path is "<redacted-path>". A URL has no user info and no fragment, and its query string is
   replaced by "<redacted-query>".
+- changes: as in the capture record, but everything below a folder named pytest-of-<user>, where
+  pytest keeps the files of its test runs, is one "generated" entry for that folder.
 - fully_known: for Bash, what the capture record says. For other tools, whether the tool is in
   NO_FILE_TOOLS or ONE_FILE_TOOLS below.
 
@@ -57,7 +59,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from capture_steps import COMMAND_TOOL, TOOL_USE_ID, below, join, read_records
 from summarize_transcripts import (
-    SESSION_ID, UTC_TS, compactions, identifier, is_open, main_replies, read_jsonl,
+    SESSION_ID, UTC_TS, compactions, identifier, is_count, is_open, main_replies, read_jsonl,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -94,6 +96,9 @@ LIST_REASONS = ("step_not_fully_known", "session_not_known", "session_open", "mi
                 "missing_subagent_transcript", "unreadable_transcript", "unreadable_line", "malformed_call", "copies_differ",
                 "unreadable_records", "record_without_call")
 CREDITED = ("added", "changed", "deleted", "generated")
+COUNTS = ("added", "changed", "deleted")
+# pytest keeps the files of its test runs in pytest-of-<user>.
+TEST_FOLDER = "pytest-of-"
 BEGINNING = datetime.fromtimestamp(0, tz=timezone.utc)
 
 
@@ -365,6 +370,35 @@ def changes_of(record):
         return None
 
 
+def test_folder(path):
+    """The outermost folder named pytest-of-<anything> that path lies in, or None."""
+    parts = path.split("/") if isinstance(path, str) else []
+    for index, part in enumerate(parts[:-1]):
+        if part.startswith(TEST_FOLDER):
+            return "/".join(parts[:index + 1])
+    return None
+
+
+def fold_test_folders(changes):
+    """changes with everything below a TEST_FOLDER as one "generated" entry per such folder. What is
+    "uncredited" stays there, because another process may have made those changes."""
+    if changes is None:
+        return None
+    kept, folded = {**changes, **{key: [] for key in CREDITED}}, {}
+    for key in CREDITED:
+        for entry in changes[key]:
+            folder = test_folder(entry if key == "deleted" else entry["path"])
+            counts = {name: entry[name] for name in COUNTS} if key == "generated" else {key: 1}
+            if folder is None or not all(is_count(count) for count in counts.values()):
+                kept[key].append(entry)
+                continue
+            sums = folded.setdefault(folder, {"path": folder, **dict.fromkeys(COUNTS, 0)})
+            for name, count in counts.items():
+                sums[name] += count
+    kept["generated"] += folded.values()
+    return kept
+
+
 def shell_effect(call, result, records):
     """(changes, outside_sandbox, reasons why they are not fully known) of a Bash call."""
     reasons = record_reasons(records)
@@ -540,6 +574,7 @@ def common_folders(records):
 def make_step(call, session_id, records, repo_root, folders):
     result = result_of(call, records)
     changes, outside, reasons = effect(call, result, records)
+    changes = fold_test_folders(changes)
     return {"session_id": session_id, "tool_use_id": call["id"], "reply": call["reply"],
             "sidechain": call["sidechain"], "ts": call["ts"], "tool": call["name"],
             "target": target_of(call, repo_root, folders), "result": result, "changes": changes,

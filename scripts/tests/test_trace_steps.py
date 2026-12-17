@@ -707,3 +707,64 @@ def test_a_failed_self_check_exits_3_and_prints_no_result(env, ts, monkeypatch, 
 def test_bad_input_exits_2(env, args):
     place = [] if "--transcripts-dir" in args else ["--projects-root", str(env.transcripts.parent)]
     assert env.call(*args, *place).returncode == 2
+
+
+# ---------------------------------------------------------------------------
+# pytest's temporary folders
+# ---------------------------------------------------------------------------
+
+TESTS = "lab/pytest-of-someone"
+
+
+def counts(path, added=0, changed=0, deleted=0):
+    return {"path": path, "added": added, "changed": changed, "deleted": deleted}
+
+
+def test_what_lies_below_a_test_folder_is_one_generated_entry(env):
+    env.records(record(
+        "t1", added=[changed_file(), changed_file(f"{TESTS}/pytest-1/a"), {**changed_file(f"{TESTS}/b"), "sha256": None}],
+        changed=[changed_file(f"{TESTS}/pytest-1/c"), changed_file("output/c")],
+        deleted=[{"path": "output/d"}, {"path": f"{TESTS}/pytest-0/d"}],
+        generated=[counts("output/.git", 1, 2, 3), counts(f"{TESTS}/pytest-1/repo/.git", 10, 20, 30)],
+        uncredited=[counts(f"{TESTS}/shared", 5)]))
+    step = env.step(BASH, result("t1"))
+    assert step["changes"] == {
+        "added": [{"path": "output/a.txt", "sha256": SHA}], "changed": [{"path": "output/c", "sha256": SHA}],
+        "deleted": ["output/d"], "generated": [counts("output/.git", 1, 2, 3), counts(TESTS, 12, 21, 31)],
+        "uncredited": [counts(f"{TESTS}/shared", 5)]}
+    assert step["fully_known"] is True
+
+
+def test_each_test_folder_has_its_own_entry(env):
+    env.records(record("t1", added=[changed_file(f"{folder}/a") for folder in (TESTS, "output/pytest-of-x", TESTS)]))
+    assert env.step(BASH, result("t1"))["changes"] == {
+        **EMPTY, "generated": [counts(TESTS, 2), counts("output/pytest-of-x", 1)]}
+
+
+@pytest.mark.parametrize("path, folder", [
+    ("lab/pytest-of-a/pytest-of-b/x", "lab/pytest-of-a"),
+    ("pytest-of-a/x", "pytest-of-a"),
+    ("lab/pytest-of-a", None),
+    ("lab/my-pytest-of-a/x", None),
+    ("lab/pytest/x", None),
+    (None, None),
+])
+def test_test_folder(ts, path, folder):
+    assert ts.test_folder(path) == folder
+
+
+@pytest.mark.parametrize("line, fields, reasons", [
+    (refused("t1", "permission-rule"), {}, ["refused_with_changes"]),
+    (result("t1"), {"overlaps": [{"tool_use_id": "x"}]}, ["overlapping"]),
+])
+def test_folding_changes_no_reason(env, line, fields, reasons):
+    env.records(record("t1", deleted=[{"path": f"{TESTS}/a"}], **fields))
+    step = env.step(BASH, line)
+    assert (step["unknown_reasons"], step["fully_known"]) == (reasons, False)
+    assert step["changes"] == {**EMPTY, "generated": [counts(TESTS, deleted=1)]}
+
+
+def test_an_entry_without_usable_counts_stays_as_it_is(ts):
+    odd = {**copied(EMPTY), "generated": [{**counts(f"{TESTS}/.git"), "added": None}]}
+    assert ts.fold_test_folders(odd) == odd
+    assert ts.fold_test_folders(None) is None

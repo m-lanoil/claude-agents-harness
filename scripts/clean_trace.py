@@ -26,7 +26,8 @@ Every kind then, at any depth (text: the whole text):
   appears, e.g. after a word character or "/" ("x<home>/a" -> "x<redacted-path>");
 - replace the home directory's Claude Code projects-folder name ("-Users-<user>-...", any
   case) with <redacted-path>;
-- replace each name in --denylist with <redacted-name> (whole word, any case).
+- replace each name in --denylist, and the user name (the last part of the home directory), with
+  <redacted-name> (whole word, any case). The user name needs no denylist.
 URLs other than file://, relative paths and other text are kept.
 The denylist is a local text file, one name per line; blank lines and lines starting
 with "#" are ignored. No denylist ships with this script.
@@ -140,7 +141,7 @@ def alternatives(texts):
 class Cleaner:
     """Rewrites strings and drops identifying keys in any JSON value.
 
-    home defaults to the current user's home directory."""
+    home defaults to the current user's home directory. Its last part is redacted like a name."""
 
     def __init__(self, repo_root, names=(), home=None):
         roots = absolute_forms(Path(repo_root))
@@ -157,15 +158,18 @@ class Cleaner:
         self._slugs = re.compile(
             alternatives(slugs) + r"(?![A-Za-z0-9])[A-Za-z0-9-]*", re.IGNORECASE
         ) if slugs else None
-        names = sorted({n for n in names if n}, key=len, reverse=True)
+        names = sorted({n for n in [*names, *(Path(h).name for h in homes)] if n}, key=len, reverse=True)
         self._names = re.compile(
             r"(?<!\w)(?:" + "|".join(re.escape(n) for n in names) + r")(?!\w)",
             re.IGNORECASE,
         ) if names else None
 
     def has_name(self, value):
-        """Whether value still holds a denylisted name (whole word, any case)."""
+        """Whether value still holds a denylisted name or the user name (whole word, any case)."""
         return self._names is not None and self._names.search(value) is not None
+
+    def redact_names(self, value):
+        return value if self._names is None else self._names.sub(REDACTED_NAME, value)
 
     def has_other_path(self, value):
         """Whether value still holds a path form that ABS_PATH does not find: a file URL with
@@ -188,9 +192,7 @@ class Cleaner:
             value = self._known.sub(REDACTED_PATH, value)
         if self._slugs is not None:
             value = self._slugs.sub(REDACTED_PATH, value)
-        if self._names is not None:
-            value = self._names.sub(REDACTED_NAME, value)
-        return value
+        return self.redact_names(value)
 
     def value(self, value):
         if isinstance(value, dict):

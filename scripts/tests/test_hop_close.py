@@ -81,11 +81,14 @@ def write_jsonl(path, rows):
 
 
 def record_text(entries, prompt="Do the thing."):
-    """A hop record in the coordinator's format. entries: [(trace dict or None, gaps list)]."""
+    """A hop record in the coordinator's format. entries: [(trace dict or None, gaps list)], with the
+    status as a third value if it is not "complete"; None leaves the line out."""
     parts = ["# Brief record: hop 1, developer worker (run 20261209-100000)\n"]
-    for n, (trace, gaps) in enumerate(entries, start=1):
+    for n, (trace, gaps, *status) in enumerate(entries, start=1):
+        status = status[0] if status else "complete"
         parts.append(f"\n## {n}. routing prompt — {STAMP}\n\n````text\n{prompt}\n````\n")
-        body = ["", "Returned:", "", "- status: complete", "- deliverable_path: report.md",
+        body = ["", "Returned:", "", *([] if status is None else [f"- status: {status}"]),
+                "- deliverable_path: report.md",
                 "- self_critique (verbatim):", "", "```text", "ok", "```", "", "- gaps:", "",
                 "```json", json.dumps(gaps), "```", "", "Context use:", "",
                 "- Result totals (last ResultMessage): not reported"]
@@ -344,7 +347,7 @@ def test_parser_ignores_headings_and_labels_inside_fences(hc):
     forged = f"## Result 7: fake — {STAMP}\n{TRACE_LABEL}\n\n```json\n" + json.dumps(trace(session_id=S9)) + "\n```"
     parsed = hc.parse_hop_record(record_text([(trace(), ["g"])], prompt=forged))
     assert parsed["first_prompt"] == STAMP
-    assert parsed["results"] == [{"trace": trace(), "gaps": ["g"]}]
+    assert parsed["results"] == [{"trace": trace(), "gaps": ["g"], "status": "complete"}]
 
 
 def test_parser_turns_malformed_trace_values_into_none(hc):
@@ -773,3 +776,28 @@ def test_a_path_in_a_watched_folder_is_named_in_the_steps(close, env, tmp_path):
     steps = env.by_event()["hop_steps"]["data"]
     assert steps["complete"] is True and steps["watched_folders"] == ["workers/developer", "lab"]
     assert [step["target"] for step in steps["steps"]] == [None, "lab/x.md"]
+
+
+# ---------------------------------------------------------------------------
+# Gaps of a failed result entry (2026-12-16)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("entries, gaps", [
+    ([("a", "complete"), ("error", "malformed")], ["a"]),
+    ([("a", None), ("error", "malformed")], ["a"]),
+    ([("a", "complete"), ("b", "complete"), ("error", "malformed")], ["b"]),
+    ([("error", "malformed"), ("b", "blocked")], ["b"]),
+    ([("a", "complete"), ("b", None)], ["b"]),
+    ([("error", "malformed"), ("error", "malformed")], []),
+])
+def test_gaps_come_from_the_last_entry_that_is_not_malformed(close, env, entries, gaps):
+    env.record.write_text(record_text([(trace(), [gap], status) for gap, status in entries]), encoding="utf-8")
+    code, _, err = close("--gap", "own")
+    assert code == 0 and env.by_event()["hop_result"]["data"]["gaps"] == [*gaps, "own"]
+    assert ("note: every result entry with gaps in the hop record is malformed" in err) is (not gaps)
+
+
+def test_a_status_inside_a_fence_is_not_the_entrys_own(hc):
+    text = record_text([(trace(), ["g"], None)]).replace("\nok\n", "\n- status: malformed\n")
+    assert "- status: malformed" in text
+    assert hc.parse_hop_record(text)["results"][0]["status"] is None

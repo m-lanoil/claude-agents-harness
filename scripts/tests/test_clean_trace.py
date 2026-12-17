@@ -426,3 +426,29 @@ def test_abs_path_after_a_colon_or_an_empty_url_host(ns, text, found):
 ])
 def test_paths_after_a_colon_or_an_empty_url_host_are_redacted(home_cleaner, text, cleaned):
     assert home_cleaner.text(text) == cleaned
+
+
+# the user name (2026-12-16)
+
+@pytest.mark.parametrize("text, cleaned", [
+    ("claude-501/pytest-of-some.one/pytest-3/a.json", "claude-501/pytest-of-<redacted-name>/pytest-3/a.json"),
+    ("claude-501/pytest-of-some.one", "claude-501/pytest-of-<redacted-name>"),
+    ("written by Some.One, not by some.onex or awesome.one",
+     "written by <redacted-name>, not by some.onex or awesome.one"),
+    ("claude-501/-home-like-some-one-repo/x", "claude-501/<redacted-path>/x"),
+    ("/home-like/some.one/a and x/home-like/some.one/b", "<redacted-path> and x<redacted-path>"),
+])
+def test_the_user_name_is_redacted_without_a_denylist(home_cleaner, text, cleaned):
+    assert home_cleaner.text(text) == cleaned
+    assert not home_cleaner.has_name(cleaned)
+
+
+def test_has_name_finds_the_user_name(ns, home_cleaner, tmp_path):
+    assert home_cleaner.has_name("pytest-of-SOME.ONE/x") and not home_cleaner.has_name("awesome.one")
+    both = ns["Cleaner"](tmp_path, ["globex"], home=HOME)
+    assert both.has_name("globex") and both.text("globex and some.one") == "<redacted-name> and <redacted-name>"
+
+
+def test_a_home_without_a_last_part_gives_no_name(ns, tmp_path):
+    cleaner = ns["Cleaner"](tmp_path, home="/")
+    assert cleaner.text("a b") == "a b" and not cleaner.has_name("a b")

@@ -1,5 +1,6 @@
 """Tests for scripts/export_trace.py: merge, artifacts, cleaning and leftover check, the
-orchestrator cross-check, the manifest and the bundle layout.
+orchestrator cross-check, the orchestrator sessions, the checks across a task, the dry run, the
+manifest and the bundle layout.
 
 Everything runs in tmp_path: a fake repo root with a copy of the schema, hand-built trace
 files and cut-down orchestrator transcripts with placeholder text. git_state is replaced by
@@ -24,6 +25,7 @@ SECRET = "SECRET-PROMPT-4b2d"
 NAME = "Globex"
 S1 = "11111111-1111-4111-8111-111111111111"
 S2 = "22222222-2222-4222-8222-222222222222"
+S3 = "33333333-3333-4333-8333-333333333333"
 
 
 @pytest.fixture
@@ -119,16 +121,12 @@ class Env:
         return self.event("hop_run", self.summary.empty_data([], []), ts, hop=hop,
                           fidelity="reconstructed", source="transcript")
 
-    def hop_steps(self, hop, ts, target=None):
-        """A step list with one fetch of target, or the list of a hop whose session is not known."""
-        step = {"n": 1, "session_id": S1, "tool_use_id": "t1", "reply": 1, "sidechain": False, "ts": ts,
-                "tool": "WebFetch", "target": target, "result": "succeeded", "changes": None, "reads_recorded": True,
-                "outside_sandbox": None, "fully_known": True, "unknown_reasons": [], "context_tokens_estimate": None}
+    def hop_steps(self, hop, ts):
+        """The step list of a hop whose session is not known."""
         return self.event("hop_steps", {
-            "complete": target is not None, "incomplete_reasons": [] if target else ["session_not_known"],
-            "step_count": 1 if target else 0, "not_fully_known_count": 0, "session_ids": [S1] if target else [],
-            "missing_session_ids": [], "watched_folders": None, "steps": [step] if target else [],
-        }, ts, hop=hop, source="transcript", fidelity="recorded" if target else "reconstructed")
+            "complete": False, "incomplete_reasons": ["session_not_known"], "step_count": 0, "not_fully_known_count": 0,
+            "session_ids": [], "missing_session_ids": [], "watched_folders": None, "steps": [],
+        }, ts, hop=hop, source="transcript", fidelity="reconstructed")
 
     def hop_result(self, hop, ts, deliverable_ref=None):
         return self.event("hop_result", {
@@ -137,11 +135,30 @@ class Env:
             "checks": [],
         }, ts, hop=hop, source="check")
 
-    def correction(self, ts, before_ref=None):
+    def hop(self, hop, ts, brief_ref=None, report_ref=None):
+        """The four events of a hop whose session is not known."""
+        return [self.brief(hop, ts, brief_ref or self.ref("out/brief.md", b"Brief\n"), report_ref),
+                self.hop_run(hop, ts), self.hop_steps(hop, ts), self.hop_result(hop, ts, report_ref)]
+
+    def session_hop(self, hop, sessions, checks=()):
+        """The four events of a hop with these sessions: {session id: transcript rows}."""
+        import hop_close
+
+        folder = self.tmp / "worker"
+        for session_id, rows in sessions.items():
+            write_jsonl(folder / f"{session_id}.jsonl", rows)
+        run = hop_close.read_sessions(list(sessions), [folder], self.repo)
+        events = self.hop(hop, "2026-12-09T09:30:00Z")
+        events[1].update(data=run.figures, fidelity="recorded")
+        events[2].update(data=run.step_list, fidelity="recorded")
+        events[3]["data"]["checks"] = list(checks)
+        return events
+
+    def correction(self, ts, before_ref=None, **places):
         return self.event("correction", {"what_was_wrong": "w", "how_found": "h", "unsupported_claims_fixed": None,
                                          "deliverable_faults_fixed": None, "process_errors_fixed": None,
                                          "before_ref": before_ref, "after_ref": None, "cause": None,
-                                         "fault_at": None, "needed_info_at": None}, ts)
+                                         "fault_at": None, "needed_info_at": None, **places}, ts)
 
     def write(self, live=None, rebuilt=None):
         if live is not None:
@@ -232,15 +249,16 @@ def test_real_shaped_task_exports_every_event_in_time_order(run, env):
 
 def test_same_ts_orders_by_hop_then_file_then_line(run, env):
     ts = "2026-12-09T10:00:00Z"
-    brief_ref = env.ref("b.md", b"b\n")
     live = [env.gate(ts, hop=2, event_id="live-hop2"), env.gate(ts, hop=1, event_id="live-hop1"),
             env.gate(ts, event_id="live-task")]
-    rebuilt = [env.brief(1, ts, brief_ref), env.hop_run(1, ts)]
-    rebuilt[0]["event_id"], rebuilt[1]["event_id"] = "rebuilt-brief", "rebuilt-run"
+    rebuilt = env.hop(1, ts)
+    for event in rebuilt:
+        event["event_id"] = f"rebuilt-{event['event']}"
     env.write(live, rebuilt)
     assert run()[0] == 0
     assert [e["event_id"] for e in env.events()] == [
-        "live-task", "live-hop1", "rebuilt-brief", "rebuilt-run", "live-hop2"]
+        "live-task", "live-hop1", "rebuilt-brief", "rebuilt-hop_run", "rebuilt-hop_steps", "rebuilt-hop_result",
+        "live-hop2"]
 
 
 def test_fractional_and_whole_second_times_sort_as_times(run, env):
@@ -302,18 +320,22 @@ def test_empty_trace_files_stop(run, env):
 
 
 def test_one_missing_file_is_skipped(run, env):
-    env.write(rebuilt=[env.hop_run(1, "2026-12-09T10:00:00Z")])
+    env.write(rebuilt=env.hop(1, "2026-12-09T10:00:00Z"))
     code, _, err = run()
     assert code == 0 and "trace_live: no file" in err
-    assert env.manifest()["sources"] == {"trace_live": None, "trace_rebuilt": 1}
+    assert env.manifest()["sources"] == {"trace_live": None, "trace_rebuilt": 4}
 
 
-@pytest.mark.parametrize("name", ["hop_run", "hop_steps"])
-def test_two_events_of_one_type_for_one_hop_warn(run, env, name):
-    make = getattr(env, name)
-    env.write(rebuilt=[make(1, "2026-12-09T10:00:00Z"), make(1, "2026-12-09T10:00:01Z")])
+@pytest.mark.parametrize("name", ["brief", "hop_run", "hop_steps", "hop_result"])
+@pytest.mark.parametrize("count", [0, 2])
+def test_a_hop_needs_each_of_its_events_exactly_once(run, env, name, count):
+    events = env.hop(1, "2026-12-09T10:00:00Z") + env.hop(2, "2026-12-09T11:00:00Z")
+    (event,) = [e for e in events if e["event"] == name and e["hop"] == 2]
+    events.remove(event)
+    env.write(rebuilt=events + [{**event, "event_id": f"other-{n}"} for n in range(count)])
     code, _, err = run()
-    assert code == 0 and f"hop 1 has 2 {name} events" in err
+    assert code == 2 and f"hop 2 has {count} {name}. Run hop_close.py" in err and "hop 1 has" not in err
+    assert not env.bundle.exists()
 
 
 def test_an_event_of_another_schema_version_is_named_as_the_cause(run, env):
@@ -325,12 +347,12 @@ def test_an_event_of_another_schema_version_is_named_as_the_cause(run, env):
 
 
 def test_a_step_list_is_exported_with_its_urls(run, env):
-    url = "https://example.org/a?<redacted-query>"
-    env.write(rebuilt=[env.hop_steps(1, "2026-12-09T10:00:00Z", target=url)])
+    env.write(rebuilt=env.session_hop(1, {S1: fetch_rows(url="https://example.org/a?q=1")}))
     code, _, err = run()
     assert code == 0, err
-    (event,) = env.events()
-    assert event["data"]["steps"][0]["target"] == url and event["data"]["session_ids"] == [S1]
+    (event,) = [e for e in env.events() if e["event"] == "hop_steps"]
+    assert event["data"]["steps"][0]["target"] == "https://example.org/a?<redacted-query>"
+    assert event["data"]["session_ids"] == [S1]
 
 
 # ---------------------------------------------------------------------------
@@ -350,8 +372,7 @@ def test_artifact_statuses(run, env):
                env.correction("2026-12-09T10:00:01Z", before_ref=redacted),
                env.correction("2026-12-09T10:00:02Z", before_ref=outside),
                env.correction("2026-12-09T10:00:03Z", before_ref=binary)],
-              [env.brief(1, "2026-12-09T09:00:00Z", unchanged, changed),
-               env.hop_result(1, "2026-12-09T11:00:00Z", changed)])
+              env.hop(1, "2026-12-09T09:00:00Z", unchanged, changed))
     code, out, err = run()
     assert code == 0, err
     by_path = {(a["path"], a["sha256"]): a for a in env.manifest()["artifacts"]}
@@ -374,7 +395,7 @@ def test_artifact_is_cleaned_and_named_by_the_cleaned_hash(run, env):
     text = (f"Report for {NAME}.\nSee {env.repo}/out/a.md and /etc/hosts.\r\n"
             "Keep https://example.org/x and n/a.\n")
     brief = env.ref("out/brief.md", text.encode())
-    env.write(rebuilt=[env.brief(1, "2026-12-09T09:00:00Z", brief)])
+    env.write(rebuilt=env.hop(1, "2026-12-09T09:00:00Z", brief))
     assert run()[0] == 0
     (entry,) = env.manifest()["artifacts"]
     cleaned = (env.bundle / entry["artifact"]).read_bytes()
@@ -425,7 +446,7 @@ def test_leftover_absolute_path_stops_by_file_and_line_only(run, env):
     # cleaner can tell from a relative one; the repo-root check catches it.
     text = f"line one\nopen x{env.repo}-old/a.md {SECRET}\n"
     brief = env.ref("out/brief.md", text.encode())
-    env.write(rebuilt=[env.brief(1, "2026-12-09T09:00:00Z", brief)])
+    env.write(rebuilt=env.hop(1, "2026-12-09T09:00:00Z", brief))
     code, out, err = run()
     assert code == 2
     assert "leftover: artifacts/" in err and " line 2" in err
@@ -438,7 +459,7 @@ def test_file_urls_and_glued_paths_are_cleaned_and_exported(run, env):
             f"Glued x{env.repo}/out/b.md and x/~/notes.\n"
             "Keep https://example.org/x and out/c.md.\n")
     brief = env.ref("out/brief.md", text.encode())
-    env.write(rebuilt=[env.brief(1, "2026-12-09T09:00:00Z", brief)])
+    env.write(rebuilt=env.hop(1, "2026-12-09T09:00:00Z", brief))
     code, _, err = run()
     assert code == 0, err
     (entry,) = env.manifest()["artifacts"]
@@ -450,7 +471,7 @@ def test_file_urls_and_glued_paths_are_cleaned_and_exported(run, env):
 
 def test_home_path_after_a_slash_is_cleaned_and_exported(run, env):
     brief = env.ref("out/brief.md", b"A URL may hold `/~/` or /~/notes.\n")
-    env.write(rebuilt=[env.brief(1, "2026-12-09T09:00:00Z", brief)])
+    env.write(rebuilt=env.hop(1, "2026-12-09T09:00:00Z", brief))
     code, _, err = run()
     assert code == 0, err
     (entry,) = env.manifest()["artifacts"]
@@ -537,6 +558,7 @@ def test_manifest_fields(run, env):
     assert manifest["denylist"] == {"used": True, "entries": 1}
     assert manifest["cross_check"] == {"ran": False, "sessions": [], "open_flags": [],
                                        "dismissed_flags": [], "unmatched_dismissals": 0}
+    assert manifest["warnings"] == []
     assert sorted(p.name for p in env.bundle.iterdir()) == ["artifacts", "events.jsonl", "manifest.json"]
 
 
@@ -603,6 +625,16 @@ def dialog_answer(tool_id, ts, **extra):
             **extra}
 
 
+def fetch_rows(url="https://example.org/a", tool_id="toolu_f1", ended=True):
+    """A session with one reply that fetches a page. Its last dated line is from 10:02:00.500."""
+    call = tool_use(tool_id, "WebFetch", "2026-12-09T10:01:00.000Z")
+    call["message"]["content"][0]["input"] = {"url": url, "prompt": SECRET}
+    call["message"]["usage"] = {"input_tokens": 10, "output_tokens": 5}
+    end = {"type": "cost-state", "totalCostUSD": 0.5, "totalDuration": 1000, "modelUsage": {}}
+    return [user(f"Start {SECRET}.", "2026-12-09T10:00:00.000Z"), call,
+            tool_result("2026-12-09T10:02:00.500Z", tool_id), *([end] if ended else [])]
+
+
 def orchestrator_transcript(env, session_id=S1, rows=None, workdir=None):
     workdir = workdir or env.repo / "workers" / "orchestrator"
     workdir.mkdir(parents=True, exist_ok=True)
@@ -636,7 +668,7 @@ def transcript_rows():
 def live_for_cross_check(env):
     """A gate at the second of the line-3 prompt, and a revised gate after the line-10 prompt
     in another topic's live file. The line-5 prompt's gate comes after the next prompt."""
-    env.write([env.gate("2026-12-09T10:02:00Z"), env.gate("2026-12-09T10:06:30Z")])
+    env.write([env.task_opened(), env.gate("2026-12-09T10:02:00Z"), env.gate("2026-12-09T10:06:30Z")])
     write_jsonl(env.repo / "output" / "intermediate_outputs" / "other" / "trace_live_2026-12-08-other.jsonl",
                 [env.gate("2026-12-09T10:08:05Z", decision="revised")])
 
@@ -682,7 +714,7 @@ def test_dismissals(run, env):
 
 
 def test_correction_without_any_event_flags_and_gate_found_in_window(run, env):
-    env.write([env.gate("2026-12-09T10:00:00Z")])
+    env.write([env.task_opened(), env.gate("2026-12-09T10:00:00Z")])
     orchestrator_transcript(env, rows=[
         assistant("Ready?", "2026-12-09T09:59:00.000Z"),
         user("go", "2026-12-09T10:00:00.250Z"),
@@ -694,7 +726,7 @@ def test_correction_without_any_event_flags_and_gate_found_in_window(run, env):
 
 
 def test_prompt_without_timestamp_is_flagged(run, env):
-    env.write([env.gate("2026-12-09T10:00:00Z")])
+    env.write([env.task_opened(), env.gate("2026-12-09T10:00:00Z")])
     row = user("go", None)
     del row["timestamp"]
     orchestrator_transcript(env, rows=[assistant("Ready?", "2026-12-09T09:59:00.000Z"), row])
@@ -729,7 +761,7 @@ def dialog_rows():
 def test_dialog_answers_need_a_gate_and_end_the_previous_window(run, env):
     # The correction at 10:06 falls after the line-8 answer, so it no longer counts for the
     # line-6 prompt; the gate at 10:08:30 is after the line-14 prompt, not in line 8's window.
-    env.write([env.gate("2026-12-09T10:02:00Z"), env.correction("2026-12-09T10:06:00Z"),
+    env.write([env.task_opened(), env.gate("2026-12-09T10:02:00Z"), env.correction("2026-12-09T10:06:00Z"),
                env.gate("2026-12-09T10:08:30Z")])
     orchestrator_transcript(env, rows=dialog_rows())
     code, out, err = run("--orchestrator-session", S1)
@@ -884,7 +916,7 @@ def test_relative_repo_root_does_not_flag_relative_paths(et, env, capsys, monkey
     orchestrator = env.repo / "workers" / "orchestrator"
     orchestrator.mkdir(parents=True)
     brief = env.ref("out/brief.md", text)
-    env.write(rebuilt=[env.brief(1, "2026-12-09T09:00:00Z", brief)])
+    env.write(rebuilt=env.hop(1, "2026-12-09T09:00:00Z", brief))
     monkeypatch.chdir(orchestrator)
     with pytest.raises(SystemExit) as info:
         et.main(["--topic", TOPIC, "--task-id", TASK, "--repo-root", "../..",
@@ -911,7 +943,7 @@ def test_owner_prompt_by_origin(et, fields, text, owner):
 
 
 def test_task_notification_is_not_cross_checked(run, env):
-    env.write([env.gate("2026-12-09T10:03:00Z")])
+    env.write([env.task_opened(), env.gate("2026-12-09T10:03:00Z")])
     orchestrator_transcript(env, rows=[
         assistant("Ready?", "2026-12-09T10:00:00.000Z"),
         user("wrong", "2026-12-09T10:01:00.000Z", origin={"kind": "task-notification"}),
@@ -968,7 +1000,7 @@ def test_compaction_summary_is_never_a_prompt(et):
     (None, [{"id": f"{S1}:6", "check": "gate", "ts": "2026-12-09T10:05:00Z"}]),
 ])
 def test_answer_after_a_compaction_is_matched_to_the_question_before_it(run, env, gate_ts, flagged):
-    env.write([env.rule_change("2026-12-09T09:00:00Z")] + ([env.gate(gate_ts)] if gate_ts else []))
+    env.write([env.task_opened(), env.rule_change("2026-12-09T09:00:00Z")] + ([env.gate(gate_ts)] if gate_ts else []))
     orchestrator_transcript(env, rows=[
         user(f"Start {SECRET}.", "2026-12-09T10:00:00.000Z"),
         assistant("Shall I proceed?", "2026-12-09T10:01:00.000Z"),
@@ -988,3 +1020,264 @@ def test_dialog_answer_after_a_compaction_is_matched_to_its_question(et):
             dialog_answer("toolu_q1", "2026-12-09T10:05:00.000Z")]
     prompts, _ = et.owner_prompts(list(enumerate(rows, start=1)))
     assert [(p["line"], p["after_question"]) for p in prompts] == [(5, True)]
+
+
+# ---------------------------------------------------------------------------
+# Orchestrator sessions (2026-12-16)
+# ---------------------------------------------------------------------------
+
+SESSION = ("--orchestrator-session", S1)
+
+
+def session_runs(env):
+    return [event for event in env.events() if event["event"] == "orchestrator_run"]
+
+
+@pytest.mark.parametrize("option, window, peak", [(("--context-window", "1000"), 1000, 1.0), ((), None, None)])
+def test_an_orchestrator_session_becomes_one_event_of_the_bundle(run, env, option, window, peak):
+    env.write([{**env.task_opened(), "mode": "manual"}, env.gate("2026-12-09T10:01:00Z", event_id="before"),
+               env.gate("2026-12-09T10:03:00Z", event_id="after")])
+    before = env.live.read_bytes()
+    orchestrator_transcript(env, rows=fetch_rows())
+    code, out, err = run(*SESSION, *SESSION, *option)
+    assert code == 0, err
+    (event,) = session_runs(env)
+    assert list(validator().iter_errors(event)) == []
+    assert [e["event_id"] for e in env.events()][1:] == ["before", event["event_id"], "after"]
+    assert (event["hop"], event["mode"], event["source"], event["fidelity"], event["ts"]) == (
+        None, "manual", "transcript", "recorded", "2026-12-09T10:02:00.500Z")
+    assert (event["harness_commit"], event["harness_dirty"]) == ("abc123", True)
+    data = event["data"]
+    assert (data["session_ids"], data["cost_usd"], data["tool_calls"]) == ([S1], 0.5, 1)
+    assert (data["context"]["sessions"][0]["window_tokens"], data["peak_context_pct"]) == (window, peak)
+    assert data["step_list"]["complete"] is True and data["step_list"]["steps"][0]["target"] == "https://example.org/a"
+    manifest = env.manifest()
+    assert manifest["event_count"] == 4 and manifest["events_by_type"]["orchestrator_run"] == 1
+    assert manifest["cross_check"]["sessions"] == [S1] and manifest["warnings"] == []
+    assert f"orchestrator session {S1}: step list complete" in out
+    assert env.live.read_bytes() == before and not env.rebuilt.exists()
+    assert SECRET not in out + err + env.bundle_text()
+    assert run(*SESSION, "--replace")[0] == 0
+    assert session_runs(env)[0]["event_id"] == event["event_id"]
+
+
+def test_two_sessions_give_two_events(run, env):
+    env.write([env.task_opened()])
+    orchestrator_transcript(env, rows=fetch_rows())
+    orchestrator_transcript(env, S2, rows=fetch_rows(tool_id="toolu_f2"))
+    assert run(*SESSION, "--orchestrator-session", S2)[0] == 0
+    assert [event["data"]["session_ids"] for event in session_runs(env)] == [[S1], [S2]]
+    assert len({event["event_id"] for event in session_runs(env)}) == 2
+
+
+def test_an_open_session_is_exported_with_a_warning(run, env):
+    env.write([env.task_opened()])
+    orchestrator_transcript(env, rows=fetch_rows(ended=False))
+    code, out, err = run(*SESSION)
+    assert code == 0 and f"warning: orchestrator session {S1} is still open" in err
+    (text,) = env.manifest()["warnings"]
+    assert "still open" in text and f"{S1}: step list not complete (session_open)" in out
+    (event,) = session_runs(env)
+    assert event["data"]["cost_usd"] is None and event["data"]["step_list"]["complete"] is False
+
+
+@pytest.mark.parametrize("opened, archived", [("2026-12-09T11:00:00Z", "2026-12-09T12:00:00Z"),
+                                              ("2026-12-09T09:00:00Z", "2026-12-09T10:01:00Z")])
+def test_a_session_stays_between_task_opened_and_archived(run, env, opened, archived):
+    env.write([env.task_opened(opened), env.event("archived", {"archive_path": "a", "reason": "r"}, archived)])
+    orchestrator_transcript(env, rows=fetch_rows())
+    assert run(*SESSION)[0] == 0
+    assert [event["event"] for event in env.events()] == ["task_opened", "orchestrator_run", "archived"]
+
+
+def test_sessions_outside_the_task_keep_their_order(et):
+    def event(name, hour):
+        return {"event": name, "ts": f"2026-12-09T{hour:02d}:00:00Z"}
+
+    task = [event("task_opened", 10), event("gate", 12), event("archived", 14)]
+    new = [event("last", 16), event("second", 9), event("first", 8), event("middle", 12), event("late", 15)]
+    assert [e["event"] for e in et.insert_by_time(task, new)] == [
+        "task_opened", "first", "second", "gate", "middle", "late", "last", "archived"]
+
+
+@pytest.mark.parametrize("count", [0, 2])
+def test_the_mode_needs_one_task_opened_event(run, env, count):
+    env.write([env.gate("2026-12-09T10:00:00Z"), *[env.task_opened() for _ in range(count)]])
+    orchestrator_transcript(env, rows=fetch_rows())
+    code, _, err = run(*SESSION)
+    assert code == 2 and f"the task has {count} task_opened events" in err
+    assert not env.bundle.exists()
+
+
+def test_a_session_without_a_time_stops(run, env):
+    env.write([env.task_opened()])
+    orchestrator_transcript(env, rows=[{"type": "cost-state"}])
+    code, _, err = run(*SESSION)
+    assert code == 2 and "no line with a readable time" in err
+
+
+def test_a_session_event_in_a_trace_file_stops(run, env):
+    env.write([env.task_opened()])
+    orchestrator_transcript(env, rows=fetch_rows())
+    assert run(*SESSION)[0] == 0
+    env.write([env.task_opened(), *session_runs(env)])
+    code, _, err = run("--replace")
+    assert code == 2 and "trace_live line 2: an orchestrator_run event, which only the export makes" in err
+
+
+def test_paths_are_named_by_the_hook_of_the_folder_the_session_was_started_in(run, env):
+    """Also: pytest's files are one entry, without the user name."""
+    lab, home = env.tmp / "lab", Path.home().name
+    lab.mkdir()
+    hook = {"type": "command", "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/../../scripts/capture_steps.py", "--root", "${CLAUDE_PROJECT_DIR}/../..",
+                     "--root", str(lab)]}
+    settings = env.repo / "workers" / "orchestrator" / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"hooks": {"PreToolUse": [{"hooks": [hook]}]}}), encoding="utf-8")
+    added = [{"path": f"lab/pytest-of-{home}/pytest-{n}/a", "sha256": "ab" * 32} for n in range(3)]
+    write_jsonl(env.repo / "logs" / "steps" / f"{S1}.jsonl", [
+        {"tool_use_id": "toolu_b1", "result": "succeeded", "capture": "complete", "errors": [], "overlaps": [],
+         "outside_sandbox": False, "watched_folders": [".", "lab"], "added": added, "changed": [], "deleted": [],
+         "generated": [], "uncredited": []}])
+    write = tool_use("toolu_w1", "Write", "2026-12-09T10:03:00.000Z")
+    write["message"]["content"][0]["input"] = {"file_path": str(lab / "x.md"), "content": SECRET}
+    env.write([env.task_opened()])
+    orchestrator_transcript(env, rows=[
+        tool_use("toolu_b1", "Bash", "2026-12-09T10:01:00.000Z"), tool_result("2026-12-09T10:02:00.000Z", "toolu_b1"),
+        write, tool_result("2026-12-09T10:04:00.000Z", "toolu_w1"), *fetch_rows()[-1:]])
+    code, out, err = run(*SESSION)
+    assert code == 0, err
+    step_list = session_runs(env)[0]["data"]["step_list"]
+    assert step_list["complete"] is True and [step["target"] for step in step_list["steps"]] == [None, "lab/x.md"]
+    assert step_list["steps"][0]["changes"] == {
+        "added": [], "changed": [], "deleted": [], "uncredited": [],
+        "generated": [{"path": "lab/pytest-of-<redacted-name>", "added": 3, "changed": 0, "deleted": 0}]}
+
+
+def test_the_leftover_check_stops_on_the_user_name(et, run, env, monkeypatch):
+    monkeypatch.setattr(et, "clean_events", lambda events, cleaner, validator: events)
+    env.denylist.write_text("", encoding="utf-8")
+    env.write([env.gate("2026-12-09T10:00:00Z", note=f"lab/pytest-of-{Path.home().name.upper()}/x")])
+    code, _, err = run()
+    assert code == 2 and "leftover: events.jsonl line 1" in err
+    assert not env.bundle.exists()
+
+
+@pytest.mark.parametrize("extra, message", [
+    (("--context-window", "0"), "--context-window must be"),
+    (("--transcripts-dir", "x", "--orchestrator-dir", "a", "--orchestrator-dir", "b"), "takes one --orchestrator-dir"),
+])
+def test_bad_session_options_exit_2(run, extra, message):
+    code, _, err = run(*SESSION, *extra)
+    assert code == 2 and message in err
+
+
+# ---------------------------------------------------------------------------
+# Checks across the task
+# ---------------------------------------------------------------------------
+
+def check(result="fail", steps=(1,)):
+    return {"rule": "source registration", "result": result, "reason": "One page.", "steps": list(steps),
+            "items": [{"item": "https://example.org/a", "result": result, "detail": "in no registry file",
+                       "steps": list(steps)}]}
+
+
+def test_a_broken_rule_in_a_hop_stops(run, env):
+    env.write(rebuilt=[*env.session_hop(1, {S1: fetch_rows()}, [check()]),
+                       *env.session_hop(2, {S2: fetch_rows()}, [check(steps=[9])])])
+    code, _, err = run()
+    assert code == 2 and "hop 2: a check names a step that is not in the list" in err
+    assert "events contradict each other in hop 2;" in err and not env.bundle.exists()
+
+
+def test_a_broken_rule_in_an_orchestrator_session_stops(et, run, env, monkeypatch):
+    monkeypatch.setattr(et.hop_close, "broken_rules",
+                        lambda figures, step_list, checks: ["a broken rule"] if "step_list" in figures else [])
+    env.write([env.task_opened()], env.hop(1, "2026-12-09T09:30:00Z"))
+    orchestrator_transcript(env, rows=fetch_rows())
+    code, _, err = run(*SESSION)
+    assert code == 2 and f"orchestrator session {S1}: a broken rule" in err
+    assert not env.bundle.exists()
+
+
+def test_another_number_of_calls_is_a_warning(run, env):
+    events = env.session_hop(1, {S1: fetch_rows()})
+    events[1]["data"]["tool_calls"] = 7
+    env.write(rebuilt=events)
+    code, _, err = run()
+    text = "hop 1: tool_calls is 7, but step_count is 1"
+    assert code == 0 and f"warning: {text}" in err and env.manifest()["warnings"] == [text]
+
+
+@pytest.mark.parametrize("field", ["fault_at", "needed_info_at"])
+@pytest.mark.parametrize("session_id, reply, step, message", [
+    (S1, 1, 1, None),
+    (S3, None, 2, None),
+    (S2, 1, 1, None),
+    (S1, None, None, None),
+    (f"gone {SECRET}", 1, 1, "session that is neither of a hop nor given with --orchestrator-session"),
+    (S1, 2, None, "reply that its session does not have"),
+    (S1, 1, 2, "step that does not belong to its session"),
+    (S2, None, 2, "step that does not belong to its session"),
+])
+def test_the_places_of_a_correction(run, env, field, session_id, reply, step, message):
+    place = {"session_id": session_id, "reply": reply, "step": step}
+    env.write([env.task_opened(), {**env.correction("2026-12-09T10:00:00Z", **{field: place}), "event_id": "c1"}],
+              env.session_hop(1, {S1: fetch_rows(), S3: fetch_rows(tool_id="toolu_f3")}))
+    orchestrator_transcript(env, S2, rows=fetch_rows(tool_id="toolu_f2"))
+    code, out, err = run("--orchestrator-session", S2)
+    assert code == 0, err
+    assert env.manifest()["warnings"] == ([] if message is None else [f"correction c1: {field} names a {message}"])
+    assert ("warning: correction c1" in err) is (message is not None) and SECRET not in out + err
+
+
+def test_the_report_names_lists_that_are_not_complete_and_checks_that_did_not_pass(run, env):
+    env.write(rebuilt=[*env.session_hop(1, {S1: fetch_rows()}, [check()]), *env.hop(2, "2026-12-09T11:00:00Z"),
+                       *env.session_hop(3, {S2: fetch_rows()}, [check("pass")])])
+    code, out, err = run()
+    assert code == 0, err
+    assert [line for line in out.splitlines() if line.startswith("hop ")] == [
+        "hop 1: step list complete",
+        "hop 1: check source registration: fail. One page. https://example.org/a (in no registry file)",
+        "hop 2: step list not complete (session_not_known)",
+        "hop 3: step list complete"]
+
+
+# ---------------------------------------------------------------------------
+# Dry run
+# ---------------------------------------------------------------------------
+
+def files_of(folder):
+    return {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+
+
+def test_a_dry_run_reports_and_writes_nothing(run, env):
+    env.write([env.task_opened()], env.hop(1, "2026-12-09T09:30:00Z"))
+    orchestrator_transcript(env, rows=fetch_rows(ended=False))
+    before = files_of(env.tmp)
+    code, dry, dry_err = run(*SESSION, "--dry-run")
+    assert code == 0, dry_err
+    assert files_of(env.tmp) == before and not (env.repo / "output" / "final_outputs").exists()
+    code, out, err = run(*SESSION)
+    assert code == 0 and err == dry_err
+    size = (env.bundle / "events.jsonl").stat().st_size
+    assert dry.splitlines()[0].startswith("dry run: 6 event(s) for output/final_outputs/")
+    assert dry.splitlines()[1] == f"events.jsonl: {size} bytes"
+    assert dry.splitlines()[2:] == out.splitlines()[1:]
+
+
+def test_a_dry_run_works_next_to_a_bundle(run, env):
+    env.write([env.gate("2026-12-09T10:00:00Z")])
+    assert run()[0] == 0
+    before = files_of(env.tmp)
+    code, out, err = run("--dry-run")
+    assert code == 0 and "nothing written" in out and "needs --replace" in err
+    assert files_of(env.tmp) == before
+
+
+def test_a_dry_run_stops_on_a_leftover(run, env):
+    brief = env.ref("out/brief.md", f"x{env.repo}-old/a.md\n".encode())
+    env.write(rebuilt=env.hop(1, "2026-12-09T09:00:00Z", brief))
+    code, _, err = run("--dry-run")
+    assert code == 2 and "leftover: artifacts/" in err

@@ -46,7 +46,8 @@ four events in place and never duplicates them; other lines of the file are kept
 - hop_result: the section scan of coordinator/acceptance.py (case-insensitive substring of the
   deliverable's text). acceptance is "pass" when the deliverable exists and no section is
   missing, else "fail", unless --acceptance is given. gaps come from the last result entry of
-  the record (coordinator) plus --gap, each text once. self_critique_ref is --self-critique, else the hop record
+  the record (coordinator) whose status is not "malformed", plus --gap, each text once: the gaps of
+  a malformed entry are the text of an error. self_critique_ref is --self-critique, else the hop record
   (coordinator), else the deliverable if its text mentions "self-critique". grounding is null
   unless --grounding gives the three counts. checks has the result of check_source_registration.py;
   run the hop close within 24 hours of the hop, or that check can become "unknown".
@@ -69,6 +70,8 @@ from trace_event import Stop
 
 TRACE_LABEL = "Trace fields (JSON):"
 GAPS_LABEL = "- gaps:"
+STATUS_LINE = r"- status: (.+)"
+MALFORMED = "malformed"
 FENCE_OPEN = r"(`{3,})(\S*)"
 PROMPT_HEADING = r"## [0-9]+\. .+ — ([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})"
 RESULT_HEADING = r"## Result [0-9]+: .+"
@@ -131,7 +134,8 @@ def trace_fields(raw):
 
 
 def parse_hop_record(text):
-    """Return {"first_prompt": stamp or None, "results": [{"trace": dict or None, "gaps": list or None}]}.
+    """Return {"first_prompt": stamp or None,
+    "results": [{"trace": dict or None, "gaps": list or None, "status": text or None}]}.
 
     Only top-level lines count: every prompt, self-critique and JSON value in a record sits
     in a fence, so a heading or label inside one is never taken for the record's own.
@@ -159,7 +163,10 @@ def parse_hop_record(text):
         if prompt and record["first_prompt"] is None:
             record["first_prompt"] = prompt.group(1)
         if re.fullmatch(RESULT_HEADING, line):
-            record["results"].append({"trace": None, "gaps": None})
+            record["results"].append({"trace": None, "gaps": None, "status": None})
+        status = re.fullmatch(STATUS_LINE, last_line)
+        if status and record["results"] and record["results"][-1]["status"] is None:
+            record["results"][-1]["status"] = status.group(1)
     return record
 
 
@@ -172,6 +179,17 @@ def store_block(result, label, text):
         result["trace"] = trace_fields(value)
     elif label == GAPS_LABEL and isinstance(value, list):
         result["gaps"] = [item if isinstance(item, str) else json.dumps(item) for item in value]
+
+
+def record_gaps(record):
+    """The gaps of the last result entry that is not malformed. An entry without a status is usable."""
+    with_gaps = [result for result in record["results"] if result["gaps"] is not None]
+    usable = [result["gaps"] for result in with_gaps if result["status"] != MALFORMED]
+    if usable:
+        return list(usable[-1])
+    note("every result entry with gaps in the hop record is malformed; no gaps taken from it" if with_gaps
+         else "no gaps list found in the hop record")
+    return []
 
 
 # ---------------------------------------------------------------------------
@@ -484,14 +502,7 @@ def hop_result_data(args, repo_root, record, checks):
         self_critique_ref = trace.file_ref(args.deliverable, repo_root)
     else:
         self_critique_ref = None
-    gaps = []
-    if record is not None:
-        with_gaps = [r["gaps"] for r in record["results"] if r["gaps"] is not None]
-        if with_gaps:
-            gaps = list(with_gaps[-1])
-        else:
-            note("no gaps list found in the hop record")
-    gaps += args.gaps
+    gaps = (record_gaps(record) if record is not None else []) + args.gaps
     deliverable_ref = trace.file_ref_or_none(args.deliverable, repo_root)
     acceptance = args.acceptance or ("pass" if deliverable_ref is not None and not missing else "fail")
     grounding = None
