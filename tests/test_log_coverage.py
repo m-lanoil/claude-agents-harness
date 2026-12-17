@@ -42,7 +42,8 @@ def tracked(script):
 
 def names_in(text):
     """The names of files in logs/ that a text holds."""
-    return {name.rstrip(".") for pattern in NAMED for name in pattern.findall(text)}
+    names = {name.rstrip(".") for pattern in NAMED for name in pattern.findall(text)}
+    return names - {""}
 
 
 def is_covered(name, known):
@@ -67,6 +68,7 @@ def known_logs(script, tracked):
     ("`../../logs/new_<topic name>.md`", {"new_<topic name>.md"}),
     ("logs/steps/open/x.json", {"steps"}),
     ("`logs/`, ~/.npm/_logs/x and my-logs/x", set()),
+    ("all in logs/. Or logs/...", set()),
 ])
 def test_names_are_found_in_code_and_text(text, names):
     assert names_in(text) == names
