@@ -30,23 +30,23 @@ flowchart TD
 
 - **Orchestrator and worker rule design.** One routing session that writes no application code (`workers/orchestrator/CLAUDE.md`); a shared security baseline and hand-off rule every worker reads (`workers/WORKER_STANDARDS.md`, `workers/*_PROTOCOL.md`); one short rule file per mandate (`workers/{developer,architect,content,researcher,scout}/CLAUDE.md`).
 - **Four MCP servers.** `servers/docs_fetcher/` (11 tools: source registries, fetch, search, crawl, stats, with a fetch cap for sessions launched with `DOCS_FETCHER_MAX_URLS`), `servers/system_monitor/` (5 read-only tools plus 2 SessionStart hook scripts), `servers/web_search/` (1 read-only Brave Search tool, scout only), `servers/doc_render/` (2 tools: render Office files to page images and recalculate spreadsheets, content only; runs outside the worker sandbox and checks each file first, which lowers but does not remove the risk); all pinned with `uv.lock` and `fastmcp>=3.2.0,<4`.
-- **Write denies and sandboxed Bash.** Per-worker settings templates deny writes to protected repo paths and sandbox Bash for the four workers that have it (`workers/*/.claude/settings.local.template.json`, verified live 2026-11-07).
+- **Write denies and sandboxed Bash.** Per-worker settings templates deny writes to protected repo paths and sandbox Bash for Developer and Content, the two workers with a shell (`workers/*/.claude/settings.local.template.json`, verified live 2026-11-07); Architect, Researcher and Scout have none. The orchestrator's shell is sandboxed to this repo and harness-lab, and a hook records the file changes of each shell command (live-tested 2026-12-15 and 2026-12-17).
 - **Agent SDK coordinator.** Hop sequencing, a 3-part acceptance check (file exists, required sections, self-critique present; Word, PowerPoint, Excel and PDF files are read for the section scan), a read-only Validator and human gates (`coordinator/`).
 - **Test suite and CI.** One command runs seven offline suites, each in its own `uv` environment (`scripts/run_tests.py`); a workflow runs it on push and pull request (`.github/workflows/tests.yml`); template tests check that config templates parse and agree with the Workers table (`tests/test_templates.py`).
 - **Document files.** The Content worker uses the `document-skills` plugin for PDF, Word, PowerPoint and Excel (`workers/content/`, manual mode); `doc_render` renders and recalculates the Office files, because LibreOffice does not run inside the worker sandbox.
-- **Trace contract.** A JSON Schema contract with valid and invalid fixtures for task trace events (`contracts/`); live event capture at each owner gate, a hop-close rebuild of each hop from its coordinator record or session transcripts, and a cleaned export bundle with sha256-hashed artifacts and a transcript cross-check for missed gates (`scripts/trace_event.py`, `scripts/hop_close.py`, `scripts/export_trace.py`). Used on one task so far (`docs/STATUS.md`).
+- **Trace contract.** A JSON Schema contract with valid and invalid fixtures for task trace events (`contracts/`); live event capture at each owner gate, a hop-close rebuild of each hop from its coordinator record or session transcripts, and a cleaned export bundle with sha256-hashed artifacts and a transcript cross-check for missed gates; since v0.2 a step list per hop with the file changes of each shell command, a checks list and context use per reply with compactions (`scripts/trace_event.py`, `scripts/hop_close.py`, `scripts/export_trace.py`, `scripts/capture_steps.py`). v0.1 used on four tasks, v0.2 on one (`docs/STATUS.md`).
 - **Grounding, import and docs state checkers.** A grounding quote checker (`scripts/check_grounding.py`) and an import-versus-kb checker (`scripts/check_imports.py`), run by hand at acceptance; a read-only docs state checker (`scripts/check_docs_state.py`) that starts each docs refresh.
 
 ## Evidence
 
-From "Proven (evidence)" in [`docs/STATUS.md`](docs/STATUS.md), last reviewed 2026-12-10. A dash means the row carries no date there.
+From "Proven (evidence)" in [`docs/STATUS.md`](docs/STATUS.md), last reviewed 2026-12-17. A dash means the row carries no date there.
 
 | Claim | Evidence | Date |
 |---|---|---|
 | The MCP servers exist with the tools named in the docs | `servers/*/server.py` (11, 5, 1 and 2 tools) | — |
 | Servers are reproducibly pinned | `servers/*/uv.lock`, `servers/*/pyproject.toml` | — |
 | A coordinator exists with an automated acceptance check and a read-only Validator | `coordinator/acceptance.py`, `coordinator/orchestrator.py`, `coordinator/worker_registry.py` | — |
-| Coordinator mode is available per task but lightly proven: 328 offline tests; 4 opt-in live tests passed (2 smoke tests, 2 with the real Developer and Scout options); 20 live single-hop runs, 19 Developer on internal tasks (one wrongly failed by a path-base defect, since fixed) and one Scout; no multi-hop chain has run live; the blocked-fetch resume has not run live | `workers/orchestrator/MODE_SELECTION_PROTOCOL.md`, `coordinator/tests/`, owner's Track-record entries | Override lifted 2026-11-09; Developer runs 2026-11-12 to 2026-12-10; Scout run 2026-11-13; live tests 2026-11-20 and 2026-11-26 |
+| Coordinator mode is available per task but lightly proven: 328 offline tests; 4 opt-in live tests passed (2 smoke tests, 2 with the real Developer and Scout options); 37 live single-hop runs, 36 Developer on internal tasks (one wrongly failed by a path-base defect, since fixed; two stopped mid-run) and one Scout; no multi-hop chain has run live; the blocked-fetch resume has not run live | `workers/orchestrator/MODE_SELECTION_PROTOCOL.md`, `coordinator/tests/`, owner's Track-record entries | Override lifted 2026-11-09; Developer runs 2026-11-12 to 2026-12-17; Scout run 2026-11-13; live tests 2026-11-20 and 2026-11-26 |
 | All five pipeline phase files exist and define their outputs | `pipeline/phases/01_research.md` to `05_publicize.md` | — |
 | A checker can verify a pipeline run's artifacts, ordering and the human gate | `scripts/check_pipeline_run.py` | — |
 | Five workers are defined | `workers/{developer,architect,content,researcher,scout}/CLAUDE.md` | — |
@@ -54,8 +54,9 @@ From "Proven (evidence)" in [`docs/STATUS.md`](docs/STATUS.md), last reviewed 20
 | Build-out history: 185 commits | `git rev-list --count c5ef8e7` (e4f93d5 to c5ef8e7; a snapshot) | 2026-03-30 to 2026-12-08 |
 | `doc_render` rendered and recalculated Office files from a sandboxed Content session (one test, before the code-review fixes) | `docs/STATUS.md` | 2026-12-08 |
 | `docs_fetcher` has offline tests | 174 passed, `servers/docs_fetcher/tests/` | — |
-| All seven maintenance scripts and five trace scripts have offline tests; servers, hooks, config templates and coordinator are covered by 1529 passing tests | `scripts/tests/`, `servers/*/tests/`, `tests/`, `coordinator/tests/`, `scripts/run_tests.py` | Run 2026-12-10 |
-| Write denies and sandboxed Bash blocked test writes from the worker folders | Owner's Track-record entries | 2026-11-07 |
+| All seven maintenance checkers, eleven trace and capture scripts and the setup script have offline tests; servers, hooks, config templates and coordinator are covered by 2533 passing tests | `scripts/tests/`, `servers/*/tests/`, `tests/`, `coordinator/tests/`, `scripts/run_tests.py` | Run 2026-12-17 |
+| Write denies and sandboxed Bash blocked test writes from the worker folders (Architect and Researcher have had no shell since 2026-12-17) | Owner's Track-record entries | 2026-11-07 |
+| Shell commands of the orchestrator, Developer and Content are recorded with the files they change | Live tests in clones; complete step lists for hops 5-10 of the trace v0.2 task (local trace) | 2026-12-15 and 2026-12-17 |
 | Fetch cap refuses over-budget fetches | Owner-run live check, Track-record entry | 2026-11-07 |
 | Owner-reported, sanitized task outcomes | Owner's local Track-record log (not tracked) | — |
 
@@ -71,9 +72,9 @@ What is not shown, including success rates, cost per task and any end-to-end pip
 - `logs/`: blank templates of the gitignored runtime logs, plus the ephemeral task-log protocol.
 - `output/`: placeholder folders for gitignored deliverables, plus an archive template.
 - `pipeline/`: five-phase pipeline spec, phase files and taste preferences; built but unused.
-- `scripts/`: maintenance checks, the import and grounding checkers, trace capture and export, the test runner and their tests.
+- `scripts/`: maintenance checks, the import and grounding checkers, trace capture and export, fresh-clone setup, the test runner and their tests.
 - `servers/`: the four MCP servers, their tests and the tool-building loop.
-- `tests/`: config-template and rule-frontmatter tests.
+- `tests/`: config-template, rule-frontmatter and log-coverage tests.
 - `workers/`: shared worker standards and protocols, the orchestrator folder and the five worker folders.
 
 ## Getting started
