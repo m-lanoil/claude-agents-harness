@@ -14,6 +14,7 @@
       "mcp__docs_fetcher__get_fetch_stats"
     ],
     "deny": [
+      "Monitor",
       "Edit(/<YOUR_PROJECT_ROOT>/CLAUDE.md)",
       "Edit(/<YOUR_PROJECT_ROOT>/README.md)",
       "Edit(/<YOUR_PROJECT_ROOT>/docs/**)",
@@ -48,11 +49,165 @@
       "allowWrite": [
         "<YOUR_PROJECT_ROOT>/output",
         "<YOUR_PROJECT_ROOT>/servers/kb"
+      ],
+      "denyWrite": [
+        "/tmp/claude-<YOUR_UID>/s",
+        "/private/tmp/claude-<YOUR_UID>/s",
+        "/tmp/claude-<YOUR_UID>/-*",
+        "/private/tmp/claude-<YOUR_UID>/-*",
+        "/tmp/claude-<YOUR_UID>/bash-edit-diff",
+        "/private/tmp/claude-<YOUR_UID>/bash-edit-diff"
+      ],
+      "denyRead": [
+        "<YOUR_PROJECT_ROOT>/workers/developer/kb",
+        "<YOUR_PROJECT_ROOT>/workers/developer/human-retrieved-sources"
+      ]
+    },
+    "network": {
+      "deniedDomains": [
+        "*"
       ]
     }
   },
   "claudeMdExcludes": [
     "<YOUR_PROJECT_ROOT>/CLAUDE.md"
   ],
-  "autoMemoryEnabled": false
+  "autoMemoryEnabled": false,
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/../../scripts/capture_steps.py",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}/../../output",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}/../../servers/kb",
+              "--root",
+              "/tmp/claude-<YOUR_UID>",
+              "--optional-root",
+              "/tmp/claude",
+              "--optional-root",
+              "~/.npm/_logs",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/s",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/-*",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/bash-edit-diff",
+              "--excluded-commands"
+            ],
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/../../scripts/capture_steps.py",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}/../../output",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}/../../servers/kb",
+              "--root",
+              "/tmp/claude-<YOUR_UID>",
+              "--optional-root",
+              "/tmp/claude",
+              "--optional-root",
+              "~/.npm/_logs",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/s",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/-*",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/bash-edit-diff",
+              "--excluded-commands"
+            ],
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash|Write|Edit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/../../scripts/capture_steps.py",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}/../../output",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}/../../servers/kb",
+              "--root",
+              "/tmp/claude-<YOUR_UID>",
+              "--optional-root",
+              "/tmp/claude",
+              "--optional-root",
+              "~/.npm/_logs",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/s",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/-*",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/bash-edit-diff",
+              "--excluded-commands"
+            ],
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "PostToolBatch": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/../../scripts/capture_steps.py",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}/../../output",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}/../../servers/kb",
+              "--root",
+              "/tmp/claude-<YOUR_UID>",
+              "--optional-root",
+              "/tmp/claude",
+              "--optional-root",
+              "~/.npm/_logs",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/s",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/-*",
+              "--shared",
+              "/tmp/claude-<YOUR_UID>/bash-edit-diff",
+              "--excluded-commands"
+            ],
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
 }

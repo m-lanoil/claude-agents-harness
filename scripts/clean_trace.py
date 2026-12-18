@@ -20,13 +20,14 @@ Every kind then, at any depth (text: the whole text):
   --repo-root ("file://<root>/a/b" -> "a/b"), else as <redacted-path>;
 - rewrite paths under --repo-root as repo-relative ("<root>/a/b" -> "a/b", "<root>" -> ".");
 - replace any other absolute path or "~/" path with <redacted-path>; an absolute path also
-  when it follows ":" ("host:/a"), a "~/" path also when it follows a word character or "/"
-  ("x/~/a");
+  when it follows ":" ("host:/a") or "://" ("vscode:///a"), a "~/" path also when it follows
+  a word character, "/" or ":" ("x/~/a", "host:~/a");
 - replace the home directory or --repo-root (any case) with <redacted-path> wherever it still
   appears, e.g. after a word character or "/" ("x<home>/a" -> "x<redacted-path>");
 - replace the home directory's Claude Code projects-folder name ("-Users-<user>-...", any
   case) with <redacted-path>;
-- replace each name in --denylist with <redacted-name> (whole word, any case).
+- replace each name in --denylist, and the user name (the last part of the home directory), with
+  <redacted-name> (whole word, any case). The user name needs no denylist.
 URLs other than file://, relative paths and other text are kept.
 The denylist is a local text file, one name per line; blank lines and lines starting
 with "#" are ignored. No denylist ships with this script.
@@ -48,9 +49,11 @@ REDACTED_NAME = "<redacted-name>"
 PATH_TAIL = r"[^\s\"'<>|`)\]},;]*"
 # An absolute or home path: "/" not preceded by a word character, "/", ".", "~" or "-" and
 # followed by a path character (so URLs and relative paths are left alone: the first "/" of
-# "scheme://" is followed by "/", the second follows "/"; "host:/a" is a path), or "~/" not
-# preceded by ":", ".", "~" or "-". export_trace.py's leftover check uses this same pattern.
-ABS_PATH = re.compile(r"(?:(?<![\w/.~-])/(?=[\w.-])|(?<![:.~-])~/)" + PATH_TAIL)
+# "scheme://" is followed by "/", the second follows "/"; "host:/a" is a path), or the third
+# "/" of "scheme:///a" (a URL with a host has none there), or "~/" not preceded by ".", "~"
+# or "-". export_trace.py's leftover check uses this same pattern.
+ABS_PATH = re.compile(
+    r"(?:(?:(?<![\w/.~-])|(?<=://))/(?=[\w.-])|(?<![.~-])~/)" + PATH_TAIL)
 # A file URL with an absolute path (file:///a, file://localhost/a, file:/a); group 1 is the path.
 FILE_URL = re.compile(r"(?<![\w.+-])file:(?://(?:localhost)?)?(?=/[\w.-])(" + PATH_TAIL + ")",
                       re.IGNORECASE)
@@ -138,7 +141,7 @@ def alternatives(texts):
 class Cleaner:
     """Rewrites strings and drops identifying keys in any JSON value.
 
-    home defaults to the current user's home directory."""
+    home defaults to the current user's home directory. Its last part is redacted like a name."""
 
     def __init__(self, repo_root, names=(), home=None):
         roots = absolute_forms(Path(repo_root))
@@ -155,15 +158,18 @@ class Cleaner:
         self._slugs = re.compile(
             alternatives(slugs) + r"(?![A-Za-z0-9])[A-Za-z0-9-]*", re.IGNORECASE
         ) if slugs else None
-        names = sorted({n for n in names if n}, key=len, reverse=True)
+        names = sorted({n for n in [*names, *(Path(h).name for h in homes)] if n}, key=len, reverse=True)
         self._names = re.compile(
             r"(?<!\w)(?:" + "|".join(re.escape(n) for n in names) + r")(?!\w)",
             re.IGNORECASE,
         ) if names else None
 
     def has_name(self, value):
-        """Whether value still holds a denylisted name (whole word, any case)."""
+        """Whether value still holds a denylisted name or the user name (whole word, any case)."""
         return self._names is not None and self._names.search(value) is not None
+
+    def redact_names(self, value):
+        return value if self._names is None else self._names.sub(REDACTED_NAME, value)
 
     def has_other_path(self, value):
         """Whether value still holds a path form that ABS_PATH does not find: a file URL with
@@ -186,9 +192,7 @@ class Cleaner:
             value = self._known.sub(REDACTED_PATH, value)
         if self._slugs is not None:
             value = self._slugs.sub(REDACTED_PATH, value)
-        if self._names is not None:
-            value = self._names.sub(REDACTED_NAME, value)
-        return value
+        return self.redact_names(value)
 
     def value(self, value):
         if isinstance(value, dict):

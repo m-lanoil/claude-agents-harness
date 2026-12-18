@@ -6,6 +6,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 PLACEHOLDER = "<YOUR_PROJECT_ROOT>"
+HARNESS_LAB = "<YOUR_HARNESS_LAB_ROOT>"
 WORKERS = ["architect", "content", "developer", "researcher", "scout"]
 
 MCP_TEMPLATES = [".mcp.template.json", "workers/content/.mcp.template.json", "workers/scout/.mcp.template.json"]
@@ -136,6 +137,135 @@ def test_orchestrator_local_template_can_reach_the_whole_repo_with_the_root_serv
     settings = load(f"{ORCHESTRATOR}/.claude/settings.local.template.json")
     assert settings["permissions"]["additionalDirectories"] == [PLACEHOLDER]
     assert set(settings["enabledMcpjsonServers"]) == set(load(".mcp.template.json")["mcpServers"])
+
+
+def orchestrator_settings():
+    return load(f"{ORCHESTRATOR}/.claude/settings.template.json")
+
+
+def step_capture_options(event, settings=None, folder=ORCHESTRATOR):
+    """{option: [values]} of the step capture hook of an event in the settings of a folder (default:
+    the orchestrator's); the repo root as the placeholder."""
+    (entry,) = (settings or orchestrator_settings())["hooks"][event]
+    (hook,) = entry["hooks"]
+    words = [word.replace("${CLAUDE_PROJECT_DIR}/../..", PLACEHOLDER) for word in hook["args"]]
+    script, *words = [word.replace("${CLAUDE_PROJECT_DIR}", f"{PLACEHOLDER}/{folder}") for word in words]
+    assert script == f"{PLACEHOLDER}/scripts/capture_steps.py"
+    options = {}
+    for word in words:
+        if word.startswith("--"):
+            values = options.setdefault(word, [])
+        else:
+            values.append(word)
+    return options
+
+
+STEP_CAPTURE_EVENTS = ["PreToolUse", "PostToolUse", "PostToolUseFailure", "PostToolBatch"]
+
+
+def test_orchestrator_shell_lock_is_strict():
+    sandbox = orchestrator_settings()["sandbox"]
+    assert sandbox["enabled"] is True
+    assert sandbox["failIfUnavailable"] is True
+    assert sandbox["allowUnsandboxedCommands"] is False
+    assert set(sandbox["filesystem"]) == {"allowWrite", "denyWrite"}
+    assert sandbox["network"] == {"allowedDomains": ["pypi.org", "files.pythonhosted.org"]}
+
+
+@pytest.mark.parametrize("event", STEP_CAPTURE_EVENTS)
+def test_step_capture_knows_the_commands_that_run_outside_the_lock(event):
+    options = step_capture_options(event)
+    assert options["--excluded-commands"] == orchestrator_settings()["sandbox"]["excludedCommands"]
+    (script,) = options["--background-script"]
+    assert resolve(script).is_file()
+
+
+@pytest.mark.parametrize("event", STEP_CAPTURE_EVENTS)
+def test_the_orchestrator_shell_writes_only_where_step_capture_looks(event):
+    """Except in the uv cache, which is not watched on purpose."""
+    options, filesystem = step_capture_options(event), orchestrator_settings()["sandbox"]["filesystem"]
+    assert set(filesystem["allowWrite"]) == {PLACEHOLDER, HARNESS_LAB, "~/.cache/uv"}
+    assert {PLACEHOLDER, HARNESS_LAB} <= set(options["--root"])
+    assert {*options["--shared"], f"{PLACEHOLDER}/logs/steps"} <= set(filesystem["denyWrite"])
+
+
+# Workers whose shell commands are recorded, and workers without a shell.
+CAPTURED_WORKERS = ["content", "developer"]
+SHELL_FREE_WORKERS = ["architect", "researcher", "scout"]
+TEMP = "/tmp/claude-<YOUR_UID>"
+
+
+def worker_settings(worker):
+    return load(f"workers/{worker}/.claude/settings.local.template.json")
+
+
+def worker_capture_options(worker, event):
+    return step_capture_options(event, worker_settings(worker), f"workers/{worker}")
+
+
+@pytest.mark.parametrize("worker", SHELL_FREE_WORKERS)
+def test_workers_without_step_capture_have_no_shell(worker):
+    settings = worker_settings(worker)
+    assert {"Bash", "Monitor"} <= set(settings["permissions"]["deny"])
+    assert "hooks" not in settings
+
+
+@pytest.mark.parametrize("worker", CAPTURED_WORKERS)
+@pytest.mark.parametrize("event", STEP_CAPTURE_EVENTS)
+def test_a_worker_shell_writes_only_where_step_capture_looks(worker, event):
+    """The first four places are writable in every sandbox."""
+    settings = worker_settings(worker)
+    permissions, options = settings["permissions"], worker_capture_options(worker, event)
+    writable = {f"{PLACEHOLDER}/workers/{worker}", TEMP, "/tmp/claude", "~/.npm/_logs",
+                *settings["sandbox"]["filesystem"]["allowWrite"], *permissions.get("additionalDirectories", [])}
+    assert not [rule for rule in permissions["allow"] if rule.startswith(("Edit", "Write"))]
+    assert writable <= {*options["--root"], *options["--optional-root"]}
+
+
+@pytest.mark.parametrize("worker", CAPTURED_WORKERS)
+@pytest.mark.parametrize("event", STEP_CAPTURE_EVENTS)
+def test_a_worker_shell_cannot_write_to_the_shared_folders(worker, event):
+    """/tmp is a link to /private/tmp on macOS, so the lock names both."""
+    shared = worker_capture_options(worker, event)["--shared"]
+    denied = [path for path in worker_settings(worker)["sandbox"]["filesystem"]["denyWrite"]
+              if not path.startswith(PLACEHOLDER)]
+    assert set(denied) == {prefix + path for path in shared for prefix in ("", "/private")}
+
+
+@pytest.mark.parametrize("worker", CAPTURED_WORKERS)
+def test_a_worker_shell_has_no_network_and_no_way_out_of_the_lock(worker):
+    sandbox = worker_settings(worker)["sandbox"]
+    assert sandbox["network"] == {"deniedDomains": ["*"]}
+    assert "excludedCommands" not in sandbox
+    assert f"{PLACEHOLDER}/workers/{worker}/kb" in sandbox["filesystem"]["denyRead"]
+    for event in STEP_CAPTURE_EVENTS:
+        assert worker_capture_options(worker, event)["--excluded-commands"] == []
+
+
+@pytest.mark.parametrize("worker", CAPTURED_WORKERS)
+def test_step_capture_sees_every_tool_that_may_write_next_to_a_command(worker):
+    settings = worker_settings(worker)
+    doc_render = {rule for rule in settings["permissions"]["allow"] if rule.startswith("mcp__doc_render__")}
+    assert len(doc_render) == (2 if worker == "content" else 0)
+    for event in STEP_CAPTURE_EVENTS[:3]:
+        (entry,) = settings["hooks"][event]
+        assert set(entry["matcher"].split("|")) == {"Bash", "Write", "Edit", "NotebookEdit", *doc_render}
+    assert "matcher" not in settings["hooks"]["PostToolBatch"][0]
+
+
+@pytest.mark.parametrize("worker", CAPTURED_WORKERS)
+def test_a_worker_with_a_shell_has_no_monitor(worker):
+    """Monitor runs shell commands that step capture does not see."""
+    assert "Monitor" in worker_settings(worker)["permissions"]["deny"]
+
+
+def test_content_skills_run_no_shell_command():
+    assert worker_settings("content")["disableSkillShellExecution"] is True
+
+
+def test_content_shell_can_read_source_files():
+    deny = worker_settings("content")["sandbox"]["filesystem"]["denyRead"]
+    assert not [path for path in deny if "human-retrieved-sources" in path]
 
 
 def test_root_local_template_enables_servers_from_the_root_mcp_template():

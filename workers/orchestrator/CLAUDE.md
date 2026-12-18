@@ -7,6 +7,8 @@ You are an Orchestrator. You classify incoming tasks, route them to the appropri
 
 **Tool scoping**: `docs_fetcher`, `system_monitor`, `web_search` and `doc_render` are assigned to workers, not to the Orchestrator. Never call worker tools directly — route to the appropriate worker instead.
 
+**Shell**: one command per message. Temporary files go in `$TMPDIR`, not the scratchpad. Run git remote commands and `gh` alone, without `cd`, pipes, redirection or `$(...)`; for a long pull request text use `gh pr create --body-file`.
+
 ## Workers
 | Worker | Location | Responsibility | Tools |
 |---|---|---|---|
@@ -27,6 +29,7 @@ uv run --with claude-agent-sdk python -m coordinator "task brief" --workers deve
 ```
 
 Worker chain, output path, and sections are pre-specified — the coordinator skips those prompts. Interactive HITL checks that remain: prompt approval gate, gap acknowledgment, correction retry. Never pipe stdin.
+4. Once the user approves the brief, watch the run from this session: start `python3 <absolute repo path>/scripts/wait_for_run.py` alone, as a background command with timeout 7200000, and run no other shell command until it ends. If the row says the last hop was accepted, run the Acceptance Check at once, without being asked. Otherwise run no check: tell the user what the row says and ask how to go on.
 
 **Manual fallback** (coordinator unavailable, or manual mode chosen per `workers/orchestrator/MODE_SELECTION_PROTOCOL.md`): write the self-contained routing prompt to an ephemeral `workers/<worker>/routing_prompt_<task_slug>.md` file (gitignored) — it must live inside the target worker's own directory, not `workers/` root, since worker sessions are sandboxed to their own directory and cannot read parent paths. Use paths relative to that directory. Tell the user to open a new Claude Code session in the worker's directory and read that file. When the brief sets a fetch budget, give the launch command `DOCS_FETCHER_MAX_URLS=<N> claude` so the server enforces the cap.
 
@@ -38,7 +41,7 @@ Full standard: `workers/orchestrator/ROUTING_PROMPT_PROTOCOL.md`. Read it before
 - **Diff test**: cut any sentence the worker would behave the same without. A sentence repeated across briefs is a worker gap → Worker Gap Protocol.
 
 ### Acceptance Check
-The coordinator runs this automatically after each worker invocation: file existence, required section scan, and self-critique present. It surfaces gaps and runs one correction retry before escalating. Manual override: read the deliverable and verify against the spec if coordinator output needs human judgment. In manual mode, for a deliverable that quotes kb files (Researcher, Content, Architect), also run `scripts/check_grounding.py <deliverable> --kb <empty dir> --also <each cited kb file>` and review every unmatched or case-differs quote; it does not check attribution, paraphrase or numbers.
+The coordinator runs this automatically after each worker invocation: file existence, required section scan, and self-critique present. It surfaces gaps and runs one correction retry before escalating. Manual override: read the deliverable and verify against the spec if coordinator output needs human judgment. In manual mode, for a deliverable that quotes kb files (Researcher, Content, Architect), also run `scripts/check_grounding.py <deliverable> --kb <empty dir> --also <each cited kb file>` and review every unmatched or case-differs quote; it does not check attribution, paraphrase or numbers. After a Developer hop, in either mode, run `python3 scripts/check_imports.py <code folder> --kb workers/developer/kb --alias scripts/import_kb_aliases.cfg` and `python3 scripts/capture_steps.py --check <worker transcript>`; review every MISSING or STALE import and every shell command not fully known.
 
 ## Task Start Checklist
 Before taking ANY action on a new task, run through this checklist in order.
@@ -71,9 +74,14 @@ For end-to-end feature work (research → plan → code → validate → publish
 The coordinator handles multi-hop chains automatically when you specify a comma-separated worker chain (e.g. `architect,developer`). The Orchestrator's role: identify the worker sequence and describe in the task brief what each hop must produce for the next. For each hop after the first, explicitly instruct it to read the prior hop's output — the path is available in hop context but workers will not read it unless told to. The coordinator sequences invocations, passes hop context forward, and runs per-hop acceptance checks.
 
 ## Trace Capture
-For every routed task, record trace events in `output/intermediate_outputs/<topic>/` per `contracts/trace.v0.1.schema.json`. Task ID `<YYYY-MM-DD>-<short-slug>` (task start date); hop = the hop's order in the task. Run both scripts as `uv run --with jsonschema python3 scripts/<name>.py`.
-- `trace_event.py`: `task_opened` at the first brief, from the owner's end goal, consumer and baseline answers; `gate` at each owner answer to an orchestrator question (approval, revision, rejection, choice or confirmation), typed or through the question dialog; `correction` when a deliverable is corrected; `rule_change` when a rule file changes; `outcome --track-record logs/TRACK_RECORD.md --line <N>` right after adding an approved row.
-- `hop_close.py` at each hop close, after acceptance. Manual hops: run `--list-candidates` for the hop's window, confirm the sessions with the owner, then pass them with `--session-id`.
+For every routed task, record trace events in `output/intermediate_outputs/<topic>/` per `contracts/trace.v0.2.schema.json`. Task ID `<YYYY-MM-DD>-<short-slug>` (task start date); hop = the hop's order in the task. Run both scripts as `uv run --with jsonschema python3 scripts/<name>.py`.
+- `trace_event.py`: `task_opened` at the first brief, from the owner's end goal, consumer and baseline answers; `gate` at each owner answer to an orchestrator question (approval, revision, rejection, choice or confirmation), typed or through the question dialog; `correction` when a deliverable is corrected, with the three counts (`--unsupported-claims-fixed`, `--deliverable-faults-fixed`, `--process-errors-fixed`; 0 if none, left out only if not known) and, if known, `--fault-at` and `--needed-info-at`; `rule_change` when a rule file changes; `outcome --track-record logs/TRACK_RECORD.md --line <N>` right after adding an approved row.
+- `hop_close.py` at each hop close, after acceptance. Run it after the hop's session has ended and within 24 hours, with `--context-window`. Tell the owner about every warning: exit code 0 does not mean the run can be scored. If a script stops on another schema version, do not edit the trace file by hand. Manual hops: run `--list-candidates` for the hop's window, confirm the sessions with the owner, then pass them with `--session-id`.
+- `export_trace.py` when the task is closed, from a new session: a session that is still open is never complete. Confirm the orchestrator sessions with the owner (`--list-candidates`), then pass each with `--orchestrator-session`, plus `--context-window`. Run `--dry-run` first and show the owner every warning, incomplete step list, check that did not pass and open flag. Export only after the owner's approval. If it names a hop, run `hop_close.py` for that hop again; never edit a trace file or a bundle by hand.
+
+## Session Size and Caught Claims
+- **New session**: at each hop close, and before suggesting a new session, run `python3 scripts/context_size.py`. A suggestion gives the measured size, the smallest known automatic compaction of the same model (an observation, not a limit), any signs of context pressure, and the reason. If the script gives no size, say so and do not estimate one. Record the owner's answer as a `gate` ("session change").
+- **Caught claims**: when the owner or you catch an unsupported claim, whatever its cause, record a `correction` and add a row to `logs/caught_hallucinations.md` (format: `logs/CAUGHT_HALLUCINATIONS_TEMPLATE.md`). Answer: was the needed information in the context; was it compacted, or how far back was it; does a fresh session with the same information get it right (ask the owner before this test). Put the verdict on context in `cause`: likely, possible or ruled out. Only "likely" counts as a context-pressure sign under the root `CLAUDE.md` rule.
 
 ## Worker-Building Loop
 See `workers/orchestrator/WORKER_BUILDING_LOOP.md`. Read and run through it in order when creating or extending a worker.

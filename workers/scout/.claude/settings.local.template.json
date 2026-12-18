@@ -15,6 +15,7 @@
       "WebFetch",
       "WebSearch",
       "Bash",
+      "Monitor",
       "Edit(/<YOUR_PROJECT_ROOT>/CLAUDE.md)",
       "Edit(/<YOUR_PROJECT_ROOT>/README.md)",
       "Edit(/<YOUR_PROJECT_ROOT>/docs/**)",
