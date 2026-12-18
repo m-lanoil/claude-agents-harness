@@ -269,6 +269,15 @@ def test_an_entry_written_by_the_last_step_is_not_too_late(env):
     assert env.check(now=LATE)["result"] == "not_applicable"
 
 
+def test_an_entry_newer_than_the_hop_is_unknown_at_any_age(env):
+    """A page fetched before anyone registered it must not pass as already registered."""
+    env.register(other=[SITE + "/a"], modified=START + timedelta(minutes=30))
+    env.fetch(SITE + "/a")
+    found = env.check(now=SOON)
+    assert found["result"] == "unknown"
+    assert env.item()["detail"] == "registered, but the registry file changed after the hop"
+
+
 def test_a_fetch_without_a_result(env):
     env.register(other=[SITE + "/a"])
     env.fetch(SITE + "/a", None)

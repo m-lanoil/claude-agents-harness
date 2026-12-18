@@ -937,6 +937,7 @@ def test_relative_repo_root_does_not_flag_relative_paths(et, env, capsys, monkey
     ({}, "<task-notification>done</task-notification>", False),
     ({}, "done", True),
     ({"origin": {}}, "done", True),
+    ({}, "Stop hook feedback:\nTrace check: 1 owner message(s)", False),
 ])
 def test_owner_prompt_by_origin(et, fields, text, owner):
     assert et.owner_prompt_text(user(text, None, **fields)) == (text if owner else None)

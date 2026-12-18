@@ -98,6 +98,8 @@ LEFTOVER_PATH = clean_trace.ABS_PATH
 DIALOG_TOOL = "AskUserQuestion"
 OWNER_ORIGIN = "human"
 NOTIFICATION_TAG = "<task-notification"
+# Claude Code marks a Stop hook's reminder isMeta; the prefix is checked too, in case it does not.
+HOOK_FEEDBACK = "Stop hook feedback:"
 # Line breaks of str.splitlines that json.dumps(ensure_ascii=False) leaves raw in a string.
 RAW_LINE_BREAKS = {"\u2028": "\\u2028", "\u2029": "\\u2029", "\x85": "\\u0085"}
 PLACEHOLDERS = (clean_trace.REDACTED_NAME, clean_trace.REDACTED_PATH)
@@ -506,7 +508,7 @@ def from_owner(line, text):
     kind = origin.get("kind") if isinstance(origin, dict) else None
     if kind is not None:
         return kind == OWNER_ORIGIN
-    return not text.startswith(NOTIFICATION_TAG)
+    return not text.startswith((NOTIFICATION_TAG, HOOK_FEEDBACK))
 
 
 def owner_prompt_text(line):

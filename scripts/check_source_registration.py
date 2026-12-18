@@ -18,7 +18,8 @@ Result, first match wins:
   not_applicable  nothing was fetched, or only pages of docs.python.org, which need no entry
   pass            otherwise
 Too late: a registry file was modified after the last step, and the check runs more than 24 hours
-after that step.
+after that step. A covered page that the hop did not register is unknown, at any age, if a registry
+file that covers it was modified after the last step: the entry may be newer than the fetch.
 
 Covered (workers/WORKER_STANDARDS.md, Security Baseline item 1): same host, and the page's path,
 after resolving "." and "..", starts with the registered path on whole segments. A registered
@@ -113,14 +114,19 @@ def files_covering(page, entries):
             if any(covers(entry, page, REGISTRIES[name]) for entry in addresses or [])]
 
 
-def too_late(steps, calls, modified, now):
+def last_step_time(steps, calls):
+    """The time of the hop's last step or its result, or None if no step has a time."""
     # The result's time counts too: a last step that registers a page writes after its own ts.
     stamps = [step["ts"] for step in steps]
     stamps += [(calls[step["tool_use_id"]]["result_line"] or {}).get("timestamp") for step in steps]
     times = [time for time in map(moment, stamps) if time]
-    if not times:
+    return max(times) if times else None
+
+
+def too_late(steps, last, modified, now):
+    if last is None:
         return bool(steps)  # it is not known when the last step was
-    return now - max(times) > TIME_LIMIT and any(time > max(times) for time in modified.values())
+    return now - last > TIME_LIMIT and any(time > last for time in modified.values())
 
 
 # ---------------------------------------------------------------------------
@@ -215,6 +221,7 @@ def check(step_list, calls, registry_dir, repo_root, now):
             writes[step["n"]] = write
 
     labels = {name: below(registry_dir / name, repo_root) for name in REGISTRIES}
+    last = last_step_time(steps, calls)
     items = []
     for page, found in fetched.items():
         covering, numbers = files_covering(page, entries), []
@@ -226,6 +233,9 @@ def check(step_list, calls, registry_dir, repo_root, now):
         elif covering:
             result = "pass"
             detail, numbers = how_registered(page, covering, steps, writes, labels)
+            if not numbers and (last is None or any(modified.get(name, last) > last for name in covering)):
+                # The entry may have been added after the hop fetched the page.
+                result, detail = "unknown", "registered, but the registry file changed after the hop"
         elif not found["seen"]:
             result, detail = "unknown", "not registered, and the fetch has no result"
         elif unreadable:
@@ -235,7 +245,7 @@ def check(step_list, calls, registry_dir, repo_root, now):
         items.append({"item": found["item"], "result": result, "detail": detail,
                       "steps": sorted({*found["steps"], *numbers})})
 
-    result, reason = verdict(step_list, items, unreadable, unseen, too_late(steps, calls, modified, now))
+    result, reason = verdict(step_list, items, unreadable, unseen, too_late(steps, last, modified, now))
     return {"rule": RULE, "result": result, "reason": reason,
             "steps": sorted({*unseen, *(n for item in items for n in item["steps"])}), "items": items}
 
