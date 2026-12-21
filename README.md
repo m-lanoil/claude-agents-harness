@@ -39,7 +39,7 @@ flowchart TD
 
 ## Evidence
 
-From "Proven (evidence)" in [`docs/STATUS.md`](docs/STATUS.md), last reviewed 2026-12-17. A dash means the row carries no date there.
+From "Proven (evidence)" in [`docs/STATUS.md`](docs/STATUS.md), last reviewed 2026-12-21. A dash means the row carries no date there.
 
 | Claim | Evidence | Date |
 |---|---|---|
