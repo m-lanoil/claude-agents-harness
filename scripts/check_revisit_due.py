@@ -10,6 +10,11 @@ the line numbers and the problems, never the cell text, and nothing is said abou
 Revisit: due 20 entries after the count in the line "Last revisit: <date>, at <n> entries", or
 after 0 without that line. An entry is a table row whose first cell is a YYYY-MM-DD date.
 
+Also due once 3 entries since the last revisit used subagents. The line's <n> means that the first
+n entries, in file order, came before the revisit. An entry counts once if its Worker chain cell
+contains "with subagents", in any letter case. A later entry whose cell mentions subagents in other
+words, apart from "without subagents", is noted and not counted.
+
 Eval review: due for a main worker at 5 scored evals and at every 5 more. The main worker is the
 first word of the Worker chain cell; "none" and "orchestrator" are one group. An eval is scored if
 its Eval result cell starts with "preferred:". Reviews held are optional lines
@@ -33,6 +38,7 @@ COMPACTIONS_PATH = Path("logs") / "compactions.jsonl"
 
 REVISIT_EVERY = 20
 REVIEW_EVERY = 5
+SUBAGENT_DUE = 3
 # Rows written before the last three columns were added to the end of the table.
 OLD_ROW_CELLS = 16
 PROBLEMS_SHOWN = 5
@@ -47,6 +53,9 @@ NOT_SCORED = ("n/a", "declined")
 DATE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
 COUNT = r"[0-9]{1,6}"
 MAIN_WORKER = re.compile(rf"({'|'.join(GROUPS)}|none)\b.*")
+WITH_SUBAGENTS = re.compile(r"\bwith subagents\b", re.IGNORECASE)
+WITHOUT_SUBAGENTS = re.compile(r"\bwithout\s+sub-?agents?\b", re.IGNORECASE)
+SUBAGENT_MENTION = re.compile(r"sub-?agent", re.IGNORECASE)
 # Loose forms find a record line, also one that is mistyped; strict forms read it.
 REVISIT_LIKE = re.compile(r"[\s>*_#-]*last\s+revisit\b.*", re.IGNORECASE)
 REVISIT_LINE = re.compile(rf"Last revisit: ({DATE}), at ({COUNT}) entries")
@@ -77,6 +86,8 @@ class Log:
     def __init__(self):
         self.entries = 0
         self.scored = {}     # main worker -> scored evals
+        self.with_subagents = []  # position among the entries, from 1, of each entry that counts
+        self.near_misses = []     # (position among the entries, line number)
         self.revisit = None  # (date, entries at that time)
         self.revisit_line = None
         self.reviews = {}    # main worker -> (date, scored evals at that time)
@@ -131,6 +142,11 @@ def read_entry(log, number, cells, header):
         log.problem(number, f"'{CHAIN_COLUMN}' does not start with a known worker, 'none' or '{ORCHESTRATOR}'")
         return
     worker = match.group(1) if match.group(1) in WORKERS else ORCHESTRATOR
+    chain = cells[chain_at]
+    if WITH_SUBAGENTS.search(chain):
+        log.with_subagents.append(log.entries)
+    elif SUBAGENT_MENTION.search(WITHOUT_SUBAGENTS.sub("", chain)):
+        log.near_misses.append((log.entries, number))
     result = cells[eval_at]
     if result.startswith(SCORED):
         log.scored[worker] = log.scored.get(worker, 0) + 1
@@ -183,10 +199,22 @@ def check_revisit(log):
     date, start = log.revisit or (None, 0)
     due_at = start + REVISIT_EVERY
     since = f"last revisit {date} at {start}" if date else "no revisit is recorded, counted from 0"
-    if log.entries >= due_at:
-        return True, [f"revisit due: {log.entries} entries, due at entry {due_at} ({since})"]
-    return False, [f"revisit: {due_at - log.entries} entries left, due at entry {due_at} "
-                   f"({log.entries} now; {since})"]
+    entries_due = log.entries >= due_at
+    if entries_due:
+        lines = [f"revisit due: {log.entries} entries, due at entry {due_at} ({since})"]
+    else:
+        lines = [f"revisit: {due_at - log.entries} entries left, due at entry {due_at} "
+                 f"({log.entries} now; {since})"]
+
+    used = sum(position > start for position in log.with_subagents)
+    subagents_due = used >= SUBAGENT_DUE
+    if subagents_due:
+        lines.append(f"revisit due: {used} entries with subagents since the last revisit, due at {SUBAGENT_DUE}")
+    else:
+        lines.append(f"subagent entries since the last revisit: {used} of {SUBAGENT_DUE}")
+    lines += [f"note: line {number}: '{CHAIN_COLUMN}' mentions subagents without the words 'with subagents', "
+              "not counted" for position, number in log.near_misses if position > start]
+    return entries_due or subagents_due, lines
 
 
 def check_reviews(log):
