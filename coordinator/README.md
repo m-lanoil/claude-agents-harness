@@ -246,7 +246,7 @@ A worker that cannot fetch a required source ends its run with `"status": "block
 
 Workers' `CLAUDE.md` files are loaded automatically. The SDK subprocess runs with `cwd` set to the worker's directory (`workers/developer/`, etc.), and `setting_sources` is left at its default (`None`), which loads all settings sources including `CLAUDE.md`. This is confirmed by `kb/kb_claude_agent_sdk.md`.
 
-The root `CLAUDE.md` (repo-wide orientation and orchestration-session rules) is an ancestor of every worker directory, so `build_options` passes inline `settings` with `claudeMdExcludes` for it and `autoMemoryEnabled: false`; a worker sees only its own rules. Covered by offline contract tests; in live probes on 2026-11-15 a Developer and a Scout session saw neither (not rechecked since). The Validator runs from the repo root with `setting_sources=[]`.
+The root `CLAUDE.md` (repo-wide orientation and orchestration-session rules) is an ancestor of every worker directory, so `build_options` passes inline `settings` with `claudeMdExcludes` for it and `autoMemoryEnabled: false`; a worker sees only its own rules. Covered by offline contract tests; in live probes on 2026-11-15 a Developer and a Scout session saw neither. Rechecked on 2026-12-21 for the Researcher, manual and coordinator, subagents included: neither was present. Developer, Architect, Content and Scout not rechecked since. The Validator runs from the repo root with `setting_sources=[]`.
 
 ## Prerequisites
 
