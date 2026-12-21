@@ -11,4 +11,4 @@ v0.2 adds the steps of a hop (`hop_steps`), orchestrator sessions (`orchestrator
 
 To change the contract: change it in `harness-lab` first, with a `schema_version` bump, then copy the new schema file and its fixtures here. Do not edit these files in place.
 
-The scripts now write v0.2 (`trace_event.py`, `hop_close.py`, `export_trace.py`). v0.2 is frozen once the first v0.2 bundle is exported; until then it changes without a version bump, in both repos at once. v0.1 stays for older traces. A trace file holds events of one version only, and the scripts stop on a file that holds another.
+The scripts now write v0.2 (`trace_event.py`, `hop_close.py`, `export_trace.py`). v0.2 has been frozen since 2026-12-17, when the first v0.2 bundle was exported; a change now needs a version bump. v0.1 stays for older traces. A trace file holds events of one version only, and the scripts stop on a file that holds another.

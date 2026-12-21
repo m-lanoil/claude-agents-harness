@@ -5,7 +5,7 @@ triggered_when: "at brief time, for tasks sampled for an eval"
 # Baseline Eval Protocol
 
 ## Purpose
-Compare the harness against a plain Claude session on the same task, so "is the harness worth it" has data. A single eval proves nothing; do not state a result for a worker from fewer than 5 of its own evals. Report results per main worker (the first worker in the chain; orchestrator-only work is its own group), never pooled; the 5-eval count for a revisit needs evals from at least 2 different main workers; that revisit assesses coverage and bias, not whether the harness wins.
+Compare the harness against a plain Claude session on the same task, so "is the harness worth it" has data. A single eval proves nothing; do not state a result for a worker from fewer than 5 of its own evals. Report results per main worker (the first worker in the chain; orchestrator-only work is its own group), never pooled. Evals do not trigger a Track-record revisit; each revisit reviews their coverage and bias, not whether the harness wins.
 
 ## Eligible tasks
 Low error cost, bounded scope (one worker, or at most 3 hops), all inputs known at brief time, not client-facing. The owner chooses at brief time. The harness run always happens as normal; the eval only adds a plain run.
@@ -20,6 +20,9 @@ At brief time the orchestrator checks eligibility. If the task is eligible and n
 4. **Score** (per run): blind preference (A, B or neither); claims fixed (unsupported claims found and corrected; for the harness run, `scripts/check_grounding.py` gives a first pass, the plain run is checked by reading); owner minutes.
 5. **Record**: Track-record field "Eval result": `preferred: harness|plain|neither; claims fixed h/p; minutes h/p`; "n/a (<reason>)" when no eval ran, per `logs/TRACK_RECORD_TEMPLATE.md`, so eligible-but-not-offered tasks can be counted.
 6. **Archive**: after Record, write `<eval>/eval_record.md` (date, task, harness brief path, Track-record date and Eval result as recorded). The folder is then closed: no further writes. It stays in its topic and moves with it if the topic is archived. Evals before 2026-11-27 sit loose in their topic folder (`eval_*.md`); leave them as they are.
+
+## Review per worker
+When a main worker reaches 5 scored evals, and again after every 5 more, the orchestrator reviews that worker with the owner, without waiting for a revisit or a second worker. It shows the preferences with the owner's reasons, claims fixed and owner minutes, then proposes one of: keep the worker as it is, fix a specific weakness, or use plain Claude for that kind of task. The owner decides. A review is a reason to adjust, not proof, and covers only the kinds of task that were eligible. Voided evals do not count.
 
 ## Limits
 The checker cannot verify the plain run's quotes (no saved sources). Both runs share one owner, so familiarity biases later runs. Minutes are self-reported. Eligibility (low error cost, at most 3 hops, not client-facing) excludes long research chains, so evals say nothing about them.
