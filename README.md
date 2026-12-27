@@ -30,7 +30,7 @@ flowchart TD
 
 - **Orchestrator and worker rule design.** One routing session that writes no application code (`workers/orchestrator/CLAUDE.md`); a shared security baseline and hand-off rule every worker reads (`workers/WORKER_STANDARDS.md`, `workers/*_PROTOCOL.md`); one short rule file per mandate (`workers/{developer,architect,content,researcher,scout}/CLAUDE.md`).
 - **Four MCP servers.** `servers/docs_fetcher/` (11 tools: source registries, fetch, search, crawl, stats, with a fetch cap for sessions launched with `DOCS_FETCHER_MAX_URLS`), `servers/system_monitor/` (5 read-only tools plus 2 SessionStart hook scripts), `servers/web_search/` (1 read-only Brave Search tool, scout only), `servers/doc_render/` (2 tools: render Office files to page images and recalculate spreadsheets, content only; runs outside the worker sandbox and checks each file first, which lowers but does not remove the risk); all pinned with `uv.lock` and `fastmcp>=3.2.0,<4`.
-- **Write denies and sandboxed Bash.** Per-worker settings templates deny writes to protected repo paths and sandbox Bash for Developer and Content, the two workers with a shell (`workers/*/.claude/settings.local.template.json`, verified live 2026-11-07); Architect, Researcher and Scout have none. The orchestrator's shell is sandboxed to this repo and harness-lab, and a hook records the file changes of each shell command (live-tested 2026-12-15 and 2026-12-17).
+- **Write denies and sandboxed Bash.** Per-worker settings templates deny writes to protected repo paths and sandbox Bash for Developer and Content, the two workers with a shell (`workers/*/.claude/settings.local.template.json`, verified live 2026-11-07); Architect, Researcher and Scout have none. The orchestrator's shell is sandboxed to this repo and harness-evals, and a hook records the file changes of each shell command (live-tested 2026-12-15 and 2026-12-17).
 - **Agent SDK coordinator.** Hop sequencing, a 3-part acceptance check (file exists, required sections, self-critique present; Word, PowerPoint, Excel and PDF files are read for the section scan), a read-only Validator and human gates (`coordinator/`).
 - **Test suite and CI.** One command runs seven offline suites, each in its own `uv` environment (`scripts/run_tests.py`); a workflow runs it on push and pull request (`.github/workflows/tests.yml`); template tests check that config templates parse and agree with the Workers table (`tests/test_templates.py`).
 - **Document files.** The Content worker uses the `document-skills` plugin for PDF, Word, PowerPoint and Excel (`workers/content/`, manual mode); `doc_render` renders and recalculates the Office files, because LibreOffice does not run inside the worker sandbox.
@@ -67,11 +67,11 @@ What is not shown, including success rates, cost per task and any end-to-end pip
 - `.claude/`: settings templates for the root session (hooks, enabled servers).
 - `.github/`: CI workflow and pull request template.
 - `coordinator/`: Agent SDK coordinator, its README and offline tests.
-- `contracts/`: a pinned copy of the trace data contract (JSON Schema) and its fixtures; the main copy lives in the separate harness-lab repo.
+- `contracts/`: a pinned copy of the trace data contract (JSON Schema) and its fixtures; the main copy lives in the separate harness-evals repo.
 - `docs/`: operator guide, status and the protocols run from a root session.
 - `logs/`: blank templates of the gitignored runtime logs, plus the ephemeral task-log protocol.
 - `output/`: placeholder folders for gitignored deliverables, plus an archive template.
-- `pipeline/`: five-phase pipeline spec, phase files and taste preferences; unused in this repo (a copy in harness-lab ran the first two phases once).
+- `pipeline/`: five-phase pipeline spec, phase files and taste preferences; unused in this repo (a copy in harness-evals ran the first two phases once).
 - `scripts/`: maintenance checks, the import and grounding checkers, trace capture and export, fresh-clone setup, the test runner and their tests.
 - `servers/`: the four MCP servers, their tests and the tool-building loop.
 - `tests/`: config-template, rule-frontmatter and log-coverage tests.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Make the local files that a fresh clone needs, from the tracked templates.
 
-Usage, from the repo root: uv run python scripts/setup_clone.py [--harness-lab <dir>] [--dry-run]
+Usage, from the repo root: uv run python scripts/setup_clone.py [--harness-evals <dir>] [--dry-run]
 Installs nothing and never changes a file that exists, so it can be run again at any time.
 Standard library only. macOS and Linux.
 Exit codes: 0 everything is in place; 1 something needs you (a line starts with "!"); 2 stopped
@@ -15,7 +15,7 @@ What it makes:
 
 Placeholders:
 - <YOUR_PROJECT_ROOT> is the folder of this repo, <YOUR_UID> your user ID.
-- <YOUR_HARNESS_LAB_ROOT> is --harness-lab. Without it, every list entry that names the folder is left
+- <YOUR_HARNESS_EVALS_ROOT> is --harness-evals. Without it, every list entry that names the folder is left
   out, together with the option (such as --root) before it.
 
 A path may have only the letters, digits and signs of PLAIN_CHARACTER in capture_steps.py. A space or
@@ -35,7 +35,7 @@ import capture_steps
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PROJECT = "<YOUR_PROJECT_ROOT>"
 USER_ID = "<YOUR_UID>"
-HARNESS_LAB = "<YOUR_HARNESS_LAB_ROOT>"
+HARNESS_EVALS = "<YOUR_HARNESS_EVALS_ROOT>"
 ANY_PLACEHOLDER = re.compile(r"<YOUR_[A-Z_]+>")
 PLAIN_PATH = re.compile(rf"/{capture_steps.PLAIN_CHARACTER}*")
 EXAMPLE_URL = re.compile(r"https://(?:[\w-]+\.)*example\.com(?:/.*)?")
@@ -166,28 +166,28 @@ def missing_roots(settings, local, repo_root):
     return inside, outside
 
 
-def check_paths(repo_root, lab):
-    for name, path in (("repo", repo_root), ("--harness-lab", lab)):
+def check_paths(repo_root, evals):
+    for name, path in (("repo", repo_root), ("--harness-evals", evals)):
         if path is not None and not PLAIN_PATH.fullmatch(str(path)):
             raise Stop(f"the path of the {name} folder has a space or another character that the settings cannot "
                        f"hold: {path}\nUse a path with letters, digits and _ @ % + = : , . - only")
-    if lab is None:
+    if evals is None:
         return
-    if not lab.is_dir():
-        raise Stop(f"--harness-lab is not a folder: {lab}")
-    if capture_steps.below(lab, repo_root) is not None or capture_steps.below(repo_root, lab) is not None:
-        raise Stop("--harness-lab and this repo must not lie in each other")
+    if not evals.is_dir():
+        raise Stop(f"--harness-evals is not a folder: {evals}")
+    if capture_steps.below(evals, repo_root) is not None or capture_steps.below(repo_root, evals) is not None:
+        raise Stop("--harness-evals and this repo must not lie in each other")
 
 
 class Plan:
-    """files: {path: text}. lab_files: those that name the harness-lab folder. folders, outside: what
+    """files: {path: text}. evals_files: those that name the harness-evals folder. folders, outside: what
     missing_roots() found, sorted. All paths but those of outside are relative to the repo."""
 
-    def __init__(self, repo_root, lab):
-        check_paths(repo_root, lab)
+    def __init__(self, repo_root, evals):
+        check_paths(repo_root, evals)
         tracked = tracked_files(repo_root)
-        values = {PROJECT: str(repo_root), USER_ID: str(os.getuid()), HARNESS_LAB: None if lab is None else str(lab)}
-        self.files, self.lab_files, folders, outside = {}, set(), set(), set()
+        values = {PROJECT: str(repo_root), USER_ID: str(os.getuid()), HARNESS_EVALS: None if evals is None else str(evals)}
+        self.files, self.evals_files, folders, outside = {}, set(), set(), set()
         for template in tracked:
             if not template.endswith(JSON_TEMPLATE):
                 continue
@@ -198,8 +198,8 @@ class Plan:
             except ValueError:
                 raise Stop(f"{template} is not valid JSON") from None
             self.files[local] = json.dumps(content, indent=2, ensure_ascii=False) + "\n"
-            if HARNESS_LAB in text:
-                self.lab_files.add(local)
+            if HARNESS_EVALS in text:
+                self.evals_files.add(local)
             inside, elsewhere = missing_roots(content, local, repo_root)
             folders |= inside
             outside |= elsewhere
@@ -234,8 +234,8 @@ def create(path, text):
         raise
 
 
-def faults_of_kept(path, lab):
-    """What is wrong with a file that was there before. lab: the harness-lab folder that it should
+def faults_of_kept(path, evals):
+    """What is wrong with a file that was there before. evals: the harness-evals folder that it should
     name, or None."""
     try:
         text = path.read_text(encoding="utf-8")
@@ -244,12 +244,12 @@ def faults_of_kept(path, lab):
     if path.suffix != ".json":  # a log may speak of a placeholder
         return []
     found = [f"still has {name}" for name in sorted(set(ANY_PLACEHOLDER.findall(text)))]
-    if lab is not None and str(lab) not in text:
-        found.append("does not name the --harness-lab folder; add it, or move the file away and run this again")
+    if evals is not None and str(evals) not in text:
+        found.append("does not name the --harness-evals folder; add it, or move the file away and run this again")
     return found
 
 
-def make(plan, repo_root, lab, dry_run):
+def make(plan, repo_root, evals, dry_run):
     """Make what is missing and print a line for each path. Returns whether all of it is in order."""
     made = "would make" if dry_run else "made"
     fine = True
@@ -266,7 +266,7 @@ def make(plan, repo_root, lab, dry_run):
             print(f"{made}  {shown}")
         except FileExistsError:
             print(f"kept  {shown}")
-            faults = ["is not a folder"] if is_folder else faults_of_kept(path, lab if local in plan.lab_files else None)
+            faults = ["is not a folder"] if is_folder else faults_of_kept(path, evals if local in plan.evals_files else None)
             for fault in faults:
                 print(f"! {shown} {fault}")
             fine = fine and not faults
@@ -324,23 +324,23 @@ def check_programs():
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="setup_clone.py", description="Make the local files that a fresh clone needs, from the tracked templates.")
-    parser.add_argument("--harness-lab", metavar="DIR", help="your clone of harness-lab, if you have that repo")
+    parser.add_argument("--harness-evals", metavar="DIR", help="your clone of harness-evals, if you have that repo")
     parser.add_argument("--dry-run", action="store_true", help="show what would be made, and write nothing")
     parser.add_argument("--repo-root", default=str(REPO_ROOT), help="repo root; default: the repo holding this script")
     args = parser.parse_args(argv)
     repo_root = Path(args.repo_root).resolve()
-    lab = Path(args.harness_lab).expanduser().resolve() if args.harness_lab else None
+    evals = Path(args.harness_evals).expanduser().resolve() if args.harness_evals else None
     try:
-        plan = Plan(repo_root, lab)
+        plan = Plan(repo_root, evals)
     except Stop as exc:
         print(f"stopped, nothing was written: {exc}", file=sys.stderr)
         sys.exit(2)
 
-    fine = make(plan, repo_root, lab, args.dry_run)
+    fine = make(plan, repo_root, evals, args.dry_run)
     print("\nNot made, because their scripts make them: "
           + ", ".join(f"logs/{log}" for log in MADE_BY_SCRIPTS))
-    if lab is None:
-        print("No --harness-lab: the orchestrator's settings do not name that folder.")
+    if evals is None:
+        print("No --harness-evals: the orchestrator's settings do not name that folder.")
     for folder in plan.outside:
         print(f"Not there yet: {folder}. Until it exists, the records of shell commands say root_missing.")
     print()

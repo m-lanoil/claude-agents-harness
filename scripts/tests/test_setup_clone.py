@@ -16,7 +16,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent.parent
 ROOT = SCRIPT_DIR.parent
 S1 = "11111111-1111-4111-8111-111111111111"
 ORCHESTRATOR = "workers/orchestrator/.claude/settings.json"
-LAB_NAME = "my_lab"
+EVALS_NAME = "my_lab"
 PYTHON = "3.15.2 /usr/bin/python3"
 
 
@@ -32,8 +32,8 @@ class Clone:
     def __init__(self, script, monkeypatch, capsys, tmp_path):
         self.script, self.monkeypatch, self.capsys, self.tmp = script, monkeypatch, capsys, tmp_path
         self.root = tmp_path.resolve() / "repo"
-        self.lab = tmp_path.resolve() / LAB_NAME
-        self.lab.mkdir()
+        self.evals = tmp_path.resolve() / EVALS_NAME
+        self.evals.mkdir()
         # A template that is new and not committed yet is in LOG_TEMPLATES only.
         names = {*script.tracked_files(ROOT), *(f"logs/{name}" for name in script.LOG_TEMPLATES)}
         self.tracked = sorted(
@@ -74,7 +74,7 @@ def clone(script, monkeypatch, capsys, tmp_path):
 
 def test_every_local_file_is_made_from_its_template(clone):
     before = clone.files()
-    code, out, _ = clone.run("--harness-lab", str(clone.lab))
+    code, out, _ = clone.run("--harness-evals", str(clone.evals))
     assert code == 0, out
     after = clone.files()
     made = set(after) - set(before)
@@ -106,7 +106,7 @@ def test_the_registries_start_without_the_example_address(clone):
     assert [clone.load(f"servers/docs_fetcher/{name}.json") for name in ("libraries", "clis", "other_sources")] == [{}, {}, {}]
 
 
-def test_only_the_harness_lab_entries_are_left_out_without_the_folder(clone, script):
+def test_only_the_harness_evals_entries_are_left_out_without_the_folder(clone, script):
     template = clone.load("workers/orchestrator/.claude/settings.template.json")
     clone.run()
     settings = clone.load(ORCHESTRATOR)
@@ -120,11 +120,11 @@ def test_only_the_harness_lab_entries_are_left_out_without_the_folder(clone, scr
     assert settings["sandbox"]["filesystem"]["allowWrite"] == [str(clone.root), "~/.cache/uv"]
 
 
-def test_the_harness_lab_folder_is_filled_in(clone, script):
-    clone.run("--harness-lab", str(clone.lab))
+def test_the_harness_evals_folder_is_filled_in(clone, script):
+    clone.run("--harness-evals", str(clone.evals))
     settings = clone.load(ORCHESTRATOR)
-    assert all(str(clone.lab) in hook.root for hook in script.capture_hooks(settings, clone.root / "workers" / "orchestrator"))
-    assert str(clone.lab) in settings["sandbox"]["filesystem"]["allowWrite"]
+    assert all(str(clone.evals) in hook.root for hook in script.capture_hooks(settings, clone.root / "workers" / "orchestrator"))
+    assert str(clone.evals) in settings["sandbox"]["filesystem"]["allowWrite"]
 
 
 def test_the_logs_have_no_example_rows_and_their_readers_accept_them(clone, script):
@@ -182,12 +182,12 @@ def test_a_link_to_nowhere_is_kept(clone):
     assert link.is_symlink() and not (clone.tmp / "gone").exists()
 
 
-def test_a_kept_file_without_the_harness_lab_folder_is_named(clone):
+def test_a_kept_file_without_the_harness_evals_folder_is_named(clone):
     clone.run()
-    code, out, _ = clone.run("--harness-lab", str(clone.lab))
+    code, out, _ = clone.run("--harness-evals", str(clone.evals))
     assert code == 1
     (line,) = [line for line in out.splitlines() if line.startswith("!")]
-    assert line.startswith(f"! {ORCHESTRATOR} does not name the --harness-lab folder")
+    assert line.startswith(f"! {ORCHESTRATOR} does not name the --harness-evals folder")
 
 
 def test_a_failed_write_is_reported_and_the_rest_is_made(clone, script, monkeypatch):
@@ -234,15 +234,15 @@ def test_a_path_that_the_settings_cannot_hold_stops_it(clone, name):
     assert "the path of the repo folder" in stops(clone)
 
 
-def test_a_harness_lab_folder_that_cannot_work_stops_it(clone):
-    (clone.tmp / "my lab").mkdir()
+def test_a_harness_evals_folder_that_cannot_work_stops_it(clone):
+    (clone.tmp / "my evals").mkdir()
     (clone.tmp / "x" / "scripts").mkdir(parents=True)
-    assert "the path of the --harness-lab folder" in stops(clone, "--harness-lab", str(clone.tmp / "my lab"))
-    assert "is not a folder" in stops(clone, "--harness-lab", str(clone.tmp / "gone"))
+    assert "the path of the --harness-evals folder" in stops(clone, "--harness-evals", str(clone.tmp / "my evals"))
+    assert "is not a folder" in stops(clone, "--harness-evals", str(clone.tmp / "gone"))
     for folder in (clone.root, clone.root / "scripts", clone.tmp):
-        assert "must not lie in each other" in stops(clone, "--harness-lab", str(folder))
+        assert "must not lie in each other" in stops(clone, "--harness-evals", str(folder))
     # capture_steps.py refuses a folder with the name of something in the repo.
-    assert "would not work" in stops(clone, "--harness-lab", str(clone.tmp / "x" / "scripts"))
+    assert "would not work" in stops(clone, "--harness-evals", str(clone.tmp / "x" / "scripts"))
 
 
 @pytest.mark.parametrize("text, message", [
@@ -299,13 +299,13 @@ def test_the_first_line_of_a_program(script):
 # The capture hooks
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("local, with_lab", [
+@pytest.mark.parametrize("local, with_evals", [
     (ORCHESTRATOR, True), (ORCHESTRATOR, False),
     ("workers/content/.claude/settings.local.json", False), ("workers/developer/.claude/settings.local.json", False),
 ])
-def test_the_hooks_of_the_made_settings_record_a_complete_step(clone, local, with_lab):
+def test_the_hooks_of_the_made_settings_record_a_complete_step(clone, local, with_evals):
     """The hook runs as Claude Code starts it, but with other temporary folders than the real ones."""
-    clone.run(*(["--harness-lab", str(clone.lab)] if with_lab else []))
+    clone.run(*(["--harness-evals", str(clone.evals)] if with_evals else []))
     temp = clone.tmp / "temp"
     (temp / f"claude-{os.getuid()}").mkdir(parents=True)
     project = (clone.root / local).parent.parent
@@ -327,4 +327,4 @@ def test_the_hooks_of_the_made_settings_record_a_complete_step(clone, local, wit
     record = json.loads(line)
     assert (record["capture"], record["errors"], record["overlaps"]) == ("complete", [], [])
     assert [entry["path"] for entry in record["added"]] == ["output/a.txt"]
-    assert (LAB_NAME in record["watched_folders"]) is with_lab
+    assert (EVALS_NAME in record["watched_folders"]) is with_evals
