@@ -43,7 +43,7 @@
               "--root",
               "${CLAUDE_PROJECT_DIR}/../..",
               "--root",
-              "<YOUR_HARNESS_LAB_ROOT>",
+              "<YOUR_HARNESS_EVALS_ROOT>",
               "--root",
               "/tmp/claude-<YOUR_UID>",
               "--optional-root",
@@ -87,7 +87,7 @@
               "--root",
               "${CLAUDE_PROJECT_DIR}/../..",
               "--root",
-              "<YOUR_HARNESS_LAB_ROOT>",
+              "<YOUR_HARNESS_EVALS_ROOT>",
               "--root",
               "/tmp/claude-<YOUR_UID>",
               "--optional-root",
@@ -131,7 +131,7 @@
               "--root",
               "${CLAUDE_PROJECT_DIR}/../..",
               "--root",
-              "<YOUR_HARNESS_LAB_ROOT>",
+              "<YOUR_HARNESS_EVALS_ROOT>",
               "--root",
               "/tmp/claude-<YOUR_UID>",
               "--optional-root",
@@ -174,7 +174,7 @@
               "--root",
               "${CLAUDE_PROJECT_DIR}/../..",
               "--root",
-              "<YOUR_HARNESS_LAB_ROOT>",
+              "<YOUR_HARNESS_EVALS_ROOT>",
               "--root",
               "/tmp/claude-<YOUR_UID>",
               "--optional-root",
@@ -226,7 +226,7 @@
     "filesystem": {
       "allowWrite": [
         "<YOUR_PROJECT_ROOT>",
-        "<YOUR_HARNESS_LAB_ROOT>",
+        "<YOUR_HARNESS_EVALS_ROOT>",
         "~/.cache/uv"
       ],
       "denyWrite": [
