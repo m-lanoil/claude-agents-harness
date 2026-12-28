@@ -1,7 +1,7 @@
 """Read Claude Code session transcripts: run figures, model replies and compactions.
 
 A module without a command line. Tally and summarise() give the figures of a hop_run event of
-trace contract v0.2, for hop_close.py. main_replies(), compactions() and is_open() are also used by
+trace contract v0.3, for hop_close.py. main_replies(), compactions() and is_open() are also used by
 trace_steps.py and context_size.py. Standard library only.
 
 Counting rules (the transcript format is undocumented; these follow the lines seen). "All files"
@@ -324,7 +324,7 @@ def compactions(rows):
     """The compactions of a session's main chain, in order, from its transcript rows.
 
     Each is {after_reply, ts, trigger, tokens_before, tokens_after, model}: the fields of a
-    compaction in trace contract v0.2, plus the model of the last reply before it, which the
+    compaction in trace contract v0.3, plus the model of the last reply before it, which the
     contract does not have. after_reply is that reply's n in main_replies(). The token figures
     are the marker's own. A value that is missing or malformed is null. No text is read."""
     found = []

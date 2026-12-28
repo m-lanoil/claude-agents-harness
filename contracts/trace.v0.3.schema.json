@@ -1,0 +1,878 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Harness trace event, schema_version 0.3",
+  "description": "One JSONL line is one event. The header is the same for every event; data depends on event. Only the enums below are closed; every descriptive field is free text. *_ref fields point at a file by path and sha256 and never carry its contents. No field may hold command text, search text, tool output or file contents. A field whose name ends in _estimate is estimated or rests on an estimate.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "event_id",
+    "event",
+    "task_id",
+    "hop",
+    "ts",
+    "harness_commit",
+    "harness_dirty",
+    "mode",
+    "source",
+    "fidelity",
+    "data"
+  ],
+  "properties": {
+    "schema_version": {"const": "0.3"},
+    "event_id": {"type": "string", "minLength": 1},
+    "event": {
+      "enum": [
+        "task_opened",
+        "brief",
+        "hop_run",
+        "hop_steps",
+        "hop_result",
+        "orchestrator_run",
+        "gate",
+        "correction",
+        "rule_change",
+        "outcome",
+        "archived"
+      ]
+    },
+    "task_id": {"type": "string", "minLength": 1},
+    "hop": {
+      "description": "An integer for hop_steps, null for orchestrator_run.",
+      "type": ["integer", "null"]
+    },
+    "ts": {"type": "string", "$ref": "#/$defs/utc_time"},
+    "harness_commit": {"type": "string", "minLength": 1},
+    "harness_dirty": {"type": "boolean"},
+    "mode": {"enum": ["manual", "coordinator"]},
+    "source": {"enum": ["orchestrator", "coordinator", "transcript", "owner", "check"]},
+    "fidelity": {"enum": ["recorded", "reconstructed"]},
+    "data": {"type": "object"}
+  },
+  "allOf": [
+    {
+      "if": {"required": ["event"], "properties": {"event": {"const": "task_opened"}}},
+      "then": {"properties": {"data": {"$ref": "#/$defs/task_opened"}}}
+    },
+    {
+      "if": {"required": ["event"], "properties": {"event": {"const": "brief"}}},
+      "then": {"properties": {"data": {"$ref": "#/$defs/brief"}}}
+    },
+    {
+      "if": {"required": ["event"], "properties": {"event": {"const": "hop_run"}}},
+      "then": {"properties": {"data": {"$ref": "#/$defs/hop_run"}}}
+    },
+    {
+      "if": {"required": ["event"], "properties": {"event": {"const": "hop_steps"}}},
+      "then": {"properties": {"hop": {"type": "integer"}, "data": {"$ref": "#/$defs/step_list"}}}
+    },
+    {
+      "if": {"required": ["event"], "properties": {"event": {"const": "hop_result"}}},
+      "then": {"properties": {"data": {"$ref": "#/$defs/hop_result"}}}
+    },
+    {
+      "if": {"required": ["event"], "properties": {"event": {"const": "orchestrator_run"}}},
+      "then": {"properties": {"hop": {"type": "null"}, "data": {"$ref": "#/$defs/orchestrator_run"}}}
+    },
+    {
+      "if": {"required": ["event"], "properties": {"event": {"const": "gate"}}},
+      "then": {"properties": {"data": {"$ref": "#/$defs/gate"}}}
+    },
+    {
+      "if": {"required": ["event"], "properties": {"event": {"const": "correction"}}},
+      "then": {"properties": {"data": {"$ref": "#/$defs/correction"}}}
+    },
+    {
+      "if": {"required": ["event"], "properties": {"event": {"const": "rule_change"}}},
+      "then": {"properties": {"data": {"$ref": "#/$defs/rule_change"}}}
+    },
+    {
+      "if": {"required": ["event"], "properties": {"event": {"const": "outcome"}}},
+      "then": {"properties": {"data": {"$ref": "#/$defs/outcome"}}}
+    },
+    {
+      "if": {"required": ["event"], "properties": {"event": {"const": "archived"}}},
+      "then": {"properties": {"data": {"$ref": "#/$defs/archived"}}}
+    }
+  ],
+  "$defs": {
+    "text": {"type": "string"},
+    "text_or_null": {"type": ["string", "null"]},
+    "text_list": {"type": "array", "items": {"type": "string"}},
+    "count": {"type": "integer", "minimum": 0},
+    "count_or_null": {"type": ["integer", "null"], "minimum": 0},
+    "utc_time": {
+      "description": "The form of a UTC time. The type is set where this is used, so that a time can be nullable.",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|\\+00:00)$"
+    },
+    "estimate": {
+      "description": "An estimate in minutes: an integer >= 0, a range such as \"30-60\", \"n/a\", or null when not recorded. Notes go in the matching *_note field, never in the value.",
+      "type": ["integer", "string", "null"],
+      "minimum": 0,
+      "pattern": "^([0-9]+-[0-9]+|n/a)$"
+    },
+    "ref": {
+      "description": "A file by path (relative to the repo root, or redacted) and the sha256 of its bytes. Never the contents.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "ref_or_null": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "model_tokens": {
+      "description": "One model's token usage, as reported by a cost-state line's modelUsage entry.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input", "output", "cache_read", "cache_creation"],
+      "properties": {
+        "input": {"$ref": "#/$defs/count_or_null"},
+        "output": {"$ref": "#/$defs/count_or_null"},
+        "cache_read": {"$ref": "#/$defs/count_or_null"},
+        "cache_creation": {"$ref": "#/$defs/count_or_null"}
+      }
+    },
+    "unsupported_claims_fixed": {
+      "description": "Claims fixed that had no source or a wrong one. Null when not recorded.",
+      "$ref": "#/$defs/count_or_null"
+    },
+    "deliverable_faults_fixed": {
+      "description": "Faults fixed in the deliverable: bugs, wrong results, missing parts. Null when not recorded.",
+      "$ref": "#/$defs/count_or_null"
+    },
+    "process_errors_fixed": {
+      "description": "Process errors fixed: a rule or a step not followed. Null when not recorded.",
+      "$ref": "#/$defs/count_or_null"
+    },
+    "context": {
+      "description": "What filled the context of each session read, and when it was compacted. Null if not available. Measured values are token counts the model API reported for a reply: points, start_tokens and own_output_tokens. The figures in compactions are those of the transcript's own markers. Estimated values are not reported by anything: tokens_estimate per tool, and other_tokens_estimate, which is what the estimates leave over. Only the main chain is covered; a subagent has a context of its own.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["sessions"],
+      "properties": {
+        "sessions": {"type": "array", "items": {"$ref": "#/$defs/context_session"}}
+      }
+    },
+    "context_session": {
+      "description": "One session. The context at its end is the context_tokens plus the output_tokens of the last point. It equals start_tokens + own_output_tokens + every tokens_estimate + other_tokens_estimate, unless the context was compacted: then the parts do not add up to it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "window_tokens",
+        "points",
+        "compactions",
+        "start_tokens",
+        "own_output_tokens",
+        "other_tokens_estimate",
+        "tools"
+      ],
+      "properties": {
+        "session_id": {"type": "string", "minLength": 1},
+        "window_tokens": {
+          "description": "Size of the model's context window. Null if not known; transcripts do not carry it.",
+          "type": ["integer", "null"],
+          "minimum": 1
+        },
+        "points": {
+          "description": "Measured. One point per main-chain model reply, in order.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/context_point"}
+        },
+        "compactions": {
+          "description": "One entry per compaction of the main chain's context, in order. Empty if there was none.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/compaction"}
+        },
+        "start_tokens": {
+          "description": "Measured. The context_tokens of the first point: system prompt, tool definitions, rule files and the first prompt.",
+          "$ref": "#/$defs/count_or_null"
+        },
+        "own_output_tokens": {
+          "description": "Measured. The sum of output_tokens over all points. How much of it stayed in the context is not known.",
+          "$ref": "#/$defs/count_or_null"
+        },
+        "other_tokens_estimate": {
+          "description": "Estimated. The rest: later prompts, reminders, and the error of the other estimates. It is below zero when those are too high, and is written as it is. Null if the context was cut down during the session, as by a compaction, or a part is missing.",
+          "type": ["integer", "null"]
+        },
+        "tools": {
+          "description": "One entry per tool called on the main chain.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/context_tool"}
+        }
+      }
+    },
+    "context_point": {
+      "description": "Measured. One model reply.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["n", "ts", "context_tokens", "output_tokens"],
+      "properties": {
+        "n": {"description": "Position in the session, from 1.", "type": "integer", "minimum": 1},
+        "ts": {"type": ["string", "null"], "$ref": "#/$defs/utc_time"},
+        "context_tokens": {
+          "description": "Tokens the model read for this reply: input + cache read + cache creation.",
+          "$ref": "#/$defs/count_or_null"
+        },
+        "output_tokens": {"$ref": "#/$defs/count_or_null"}
+      }
+    },
+    "compaction": {
+      "description": "One time Claude Code replaced earlier messages of the context with a summary. The summary's text is never carried.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["after_reply", "ts", "trigger", "tokens_before", "tokens_after"],
+      "properties": {
+        "after_reply": {
+          "description": "The n of the last point before it. Null if there is none.",
+          "type": ["integer", "null"],
+          "minimum": 1
+        },
+        "ts": {"type": ["string", "null"], "$ref": "#/$defs/utc_time"},
+        "trigger": {
+          "description": "What started it, as the marker says, free text such as \"auto\". Null if not known.",
+          "$ref": "#/$defs/text_or_null"
+        },
+        "tokens_before": {
+          "description": "The marker's own figure for the context before it. It can differ from the context_tokens of the last point before it. Null if not known.",
+          "$ref": "#/$defs/count_or_null"
+        },
+        "tokens_after": {
+          "description": "The marker's own figure for the context after it. It can be far below the context_tokens of the next point, which is the size the model really read. Null if not known.",
+          "$ref": "#/$defs/count_or_null"
+        }
+      }
+    },
+    "context_tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool", "mcp_server", "calls", "tokens_estimate"],
+      "properties": {
+        "tool": {"description": "Tool name, free text.", "type": "string", "minLength": 1},
+        "mcp_server": {
+          "description": "The MCP server the tool belongs to. Null if none.",
+          "$ref": "#/$defs/text_or_null"
+        },
+        "calls": {"description": "Counted, not estimated.", "$ref": "#/$defs/count"},
+        "tokens_estimate": {
+          "description": "Estimated. Tokens the results of these calls added to the context.",
+          "$ref": "#/$defs/count_or_null"
+        }
+      }
+    },
+    "step_list": {
+      "description": "Every tool call of a hop or of an orchestrator session, in order. It holds names, counts, paths, hashes and URLs only: no field may hold command text, search text, tool output or file contents.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "complete",
+        "incomplete_reasons",
+        "step_count",
+        "not_fully_known_count",
+        "session_ids",
+        "missing_session_ids",
+        "watched_folders",
+        "steps"
+      ],
+      "properties": {
+        "complete": {
+          "description": "False if any step is not fully known or a transcript is missing. Such a run is not scored.",
+          "type": "boolean"
+        },
+        "incomplete_reasons": {
+          "description": "Why the list is not complete, as free text codes such as \"missing_transcript\". Empty exactly when complete is true.",
+          "$ref": "#/$defs/text_list"
+        },
+        "step_count": {"$ref": "#/$defs/count"},
+        "not_fully_known_count": {
+          "description": "Steps in the list with fully_known false.",
+          "$ref": "#/$defs/count"
+        },
+        "session_ids": {
+          "description": "All sessions, in order, including the missing ones.",
+          "$ref": "#/$defs/text_list"
+        },
+        "missing_session_ids": {
+          "description": "The sessions whose transcript is missing.",
+          "$ref": "#/$defs/text_list"
+        },
+        "watched_folders": {
+          "description": "Folders whose changes were captured, relative to the repo root or redacted. A change in another folder is not seen. Null if no shell command was captured.",
+          "type": ["array", "null"],
+          "items": {"type": "string"}
+        },
+        "steps": {"type": "array", "items": {"$ref": "#/$defs/step"}}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["complete"], "properties": {"complete": {"const": true}}},
+          "then": {
+            "properties": {
+              "incomplete_reasons": {"maxItems": 0},
+              "missing_session_ids": {"maxItems": 0},
+              "not_fully_known_count": {"maximum": 0},
+              "steps": {"items": {"properties": {"fully_known": {"const": true}}}}
+            }
+          }
+        },
+        {
+          "if": {"required": ["complete"], "properties": {"complete": {"const": false}}},
+          "then": {"properties": {"incomplete_reasons": {"minItems": 1}}}
+        }
+      ]
+    },
+    "step": {
+      "description": "One tool call. No field may hold command text, search text, tool output or file contents.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "n",
+        "session_id",
+        "tool_use_id",
+        "reply",
+        "sidechain",
+        "ts",
+        "tool",
+        "target",
+        "result",
+        "changes",
+        "reads_recorded",
+        "outside_sandbox",
+        "fully_known",
+        "unknown_reasons",
+        "context_tokens_estimate"
+      ],
+      "properties": {
+        "n": {"description": "Position in the list, from 1.", "type": "integer", "minimum": 1},
+        "session_id": {"type": "string", "minLength": 1},
+        "tool_use_id": {"type": "string", "minLength": 1},
+        "reply": {
+          "description": "The model reply that made the call: the n of a point in the context of session_id. Null for a subagent's step, or if not known.",
+          "type": ["integer", "null"],
+          "minimum": 1
+        },
+        "sidechain": {"description": "True if a subagent made the call.", "type": "boolean"},
+        "ts": {"type": ["string", "null"], "$ref": "#/$defs/utc_time"},
+        "tool": {"description": "Tool name, free text.", "type": "string", "minLength": 1},
+        "target": {
+          "description": "The file path (relative to the repo root, or redacted) or URL the call names. Null if the tool has none, and always null for a shell command. Never a command, a search query or a search pattern.",
+          "$ref": "#/$defs/text_or_null"
+        },
+        "result": {
+          "description": "refused: the call did not run. unknown: no result was seen.",
+          "enum": ["succeeded", "failed", "refused", "unknown"]
+        },
+        "changes": {"$ref": "#/$defs/changes"},
+        "reads_recorded": {
+          "description": "False for shell steps: what they read is not known.",
+          "type": "boolean"
+        },
+        "outside_sandbox": {
+          "description": "Whether the command ran outside the shell's lock. Null if not known, and for tools that are not a shell.",
+          "type": ["boolean", "null"]
+        },
+        "fully_known": {
+          "description": "Whether the changes the step made are known. If it is true and changes is null, the step changed at most one file: the one that target names, or the registry file that belongs to the tool. It says nothing about what a shell step read; see reads_recorded.",
+          "type": "boolean"
+        },
+        "unknown_reasons": {
+          "description": "Why the step is not fully known, as free text codes such as \"no_record\", \"left_process\" or \"overlapping\". Empty exactly when fully_known is true.",
+          "$ref": "#/$defs/text_list"
+        },
+        "context_tokens_estimate": {
+          "description": "Estimated. Tokens the result added to the context of the chain that made the call.",
+          "$ref": "#/$defs/count_or_null"
+        }
+      },
+      "allOf": [
+        {
+          "if": {"required": ["fully_known"], "properties": {"fully_known": {"const": true}}},
+          "then": {"properties": {"unknown_reasons": {"maxItems": 0}}}
+        },
+        {
+          "if": {"required": ["fully_known"], "properties": {"fully_known": {"const": false}}},
+          "then": {"properties": {"unknown_reasons": {"minItems": 1}}}
+        },
+        {
+          "if": {"required": ["tool"], "properties": {"tool": {"const": "Bash"}}},
+          "then": {"properties": {"target": {"type": "null"}, "reads_recorded": {"const": false}}}
+        },
+        {
+          "if": {
+            "required": ["tool", "changes"],
+            "properties": {"tool": {"const": "Bash"}, "changes": {"type": "null"}}
+          },
+          "then": {"properties": {"fully_known": {"const": false}}}
+        },
+        {
+          "if": {"required": ["sidechain"], "properties": {"sidechain": {"const": true}}},
+          "then": {"properties": {"reply": {"type": "null"}}}
+        }
+      ]
+    },
+    "changes": {
+      "description": "What the step changed, from its capture record. For a shell step: the changes in the watched folders. For a call of a document server (doc_render): the files that its result names, with page images and backups under added and a recalculated workbook under changed. Null for every other tool. Null also for a shell step without a record, and for a document server's step if it is not known what it wrote; neither is ever fully known. A call that was refused and never ran, or that wrote no file, has empty lists, not null. If the step is not fully known, the lists may be wrong or incomplete.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["added", "changed", "deleted", "generated", "uncredited"],
+      "properties": {
+        "added": {"type": "array", "items": {"$ref": "#/$defs/changed_file"}},
+        "changed": {"type": "array", "items": {"$ref": "#/$defs/changed_file"}},
+        "deleted": {
+          "description": "Paths of deleted files.",
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        },
+        "generated": {
+          "description": "Generated folders, such as .venv or .git, with counts only.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/folder_counts"}
+        },
+        "uncredited": {
+          "description": "Shared folders, with counts only. Another process may have made these changes.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/folder_counts"}
+        }
+      }
+    },
+    "changed_file": {
+      "description": "A file by path and the sha256 of its bytes after the step. Never the contents.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "sha256": {
+          "description": "Null if it is not a regular file, or could not be read in a stable state.",
+          "type": ["string", "null"],
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "folder_counts": {
+      "description": "How many files of one folder were added, changed and deleted.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "added", "changed", "deleted"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "added": {"$ref": "#/$defs/count"},
+        "changed": {"$ref": "#/$defs/count"},
+        "deleted": {"$ref": "#/$defs/count"}
+      }
+    },
+    "check_result": {"enum": ["pass", "fail", "not_applicable", "unknown"]},
+    "step_numbers": {
+      "description": "Step numbers (n) in the hop_steps event of the same hop.",
+      "type": "array",
+      "items": {"type": "integer", "minimum": 1}
+    },
+    "check": {
+      "description": "Whether one rule was followed in this hop.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule", "result", "reason", "steps", "items"],
+      "properties": {
+        "rule": {"description": "Free text, such as \"source registration\".", "type": "string", "minLength": 1},
+        "result": {
+          "description": "pass: no item has the result fail or unknown.",
+          "$ref": "#/$defs/check_result"
+        },
+        "reason": {"description": "One line. Never command text, search text, tool output or file contents.", "$ref": "#/$defs/text"},
+        "steps": {"$ref": "#/$defs/step_numbers"},
+        "items": {
+          "description": "One entry per thing checked, such as one URL.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/check_item"}
+        }
+      },
+      "allOf": [
+        {
+          "if": {"required": ["result"], "properties": {"result": {"const": "pass"}}},
+          "then": {
+            "properties": {
+              "items": {"items": {"properties": {"result": {"not": {"enum": ["fail", "unknown"]}}}}}
+            }
+          }
+        }
+      ]
+    },
+    "check_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["item", "result", "detail", "steps"],
+      "properties": {
+        "item": {"description": "The thing checked, such as a URL.", "type": "string", "minLength": 1},
+        "result": {"$ref": "#/$defs/check_result"},
+        "detail": {"description": "Free text, such as \"already registered\". Never command text, search text, tool output or file contents.", "$ref": "#/$defs/text"},
+        "steps": {"$ref": "#/$defs/step_numbers"}
+      }
+    },
+    "task_opened": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "goal",
+        "consumer",
+        "task_type",
+        "topic",
+        "baseline",
+        "baseline_estimate_min",
+        "planned_chain",
+        "eval_sampled"
+      ],
+      "properties": {
+        "goal": {"$ref": "#/$defs/text"},
+        "consumer": {"$ref": "#/$defs/text"},
+        "task_type": {"$ref": "#/$defs/text"},
+        "topic": {"$ref": "#/$defs/text"},
+        "baseline": {"$ref": "#/$defs/text_or_null"},
+        "baseline_estimate_min": {"$ref": "#/$defs/estimate"},
+        "planned_chain": {"$ref": "#/$defs/text_list"},
+        "eval_sampled": {"type": ["boolean", "null"]}
+      }
+    },
+    "brief": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "worker",
+        "brief_ref",
+        "fetch_budget",
+        "approved_urls",
+        "output_ref",
+        "required_sections",
+        "unverified_claims_flagged"
+      ],
+      "properties": {
+        "worker": {"$ref": "#/$defs/text"},
+        "brief_ref": {"$ref": "#/$defs/ref"},
+        "fetch_budget": {"$ref": "#/$defs/count_or_null"},
+        "approved_urls": {"$ref": "#/$defs/text_list"},
+        "output_ref": {"$ref": "#/$defs/ref_or_null"},
+        "required_sections": {"$ref": "#/$defs/text_list"},
+        "unverified_claims_flagged": {"type": ["boolean", "null"]}
+      }
+    },
+    "hop_run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_ids",
+        "missing_session_ids",
+        "cc_versions",
+        "models",
+        "effort",
+        "turns",
+        "assistant_messages",
+        "tool_calls",
+        "mcp_calls",
+        "distinct_urls_fetched",
+        "tokens",
+        "cost_usd",
+        "duration_s",
+        "sandbox_violations",
+        "permission_denials",
+        "subagent_turns",
+        "compacted",
+        "peak_context_pct",
+        "stop_reasons",
+        "context"
+      ],
+      "properties": {
+        "session_ids": {"$ref": "#/$defs/text_list"},
+        "missing_session_ids": {"$ref": "#/$defs/text_list"},
+        "cc_versions": {"$ref": "#/$defs/text_list"},
+        "models": {"$ref": "#/$defs/text_list"},
+        "effort": {"$ref": "#/$defs/text_or_null"},
+        "turns": {
+          "description": "Main-chain user lines (prompts and tool results). Matches SDK num_turns as observed, not documented.",
+          "$ref": "#/$defs/count_or_null"
+        },
+        "assistant_messages": {
+          "description": "Distinct main-chain assistant message ids.",
+          "$ref": "#/$defs/count_or_null"
+        },
+        "tool_calls": {"$ref": "#/$defs/count_or_null"},
+        "mcp_calls": {"$ref": "#/$defs/count_or_null"},
+        "distinct_urls_fetched": {"$ref": "#/$defs/count_or_null"},
+        "tokens": {
+          "description": "Usage per model name, from the last cost-state line of each transcript file, summed across files. Null when a file read has no cost-state line.",
+          "type": ["object", "null"],
+          "additionalProperties": {"$ref": "#/$defs/model_tokens"}
+        },
+        "cost_usd": {"type": ["number", "null"], "minimum": 0},
+        "duration_s": {"type": ["number", "null"], "minimum": 0},
+        "sandbox_violations": {"$ref": "#/$defs/count_or_null"},
+        "permission_denials": {"$ref": "#/$defs/count_or_null"},
+        "subagent_turns": {
+          "description": "Sidechain user lines, the same unit as turns.",
+          "$ref": "#/$defs/count_or_null"
+        },
+        "compacted": {"type": ["boolean", "null"]},
+        "peak_context_pct": {"type": ["number", "null"], "minimum": 0, "maximum": 100},
+        "stop_reasons": {
+          "type": "object",
+          "additionalProperties": {"type": "integer", "minimum": 0}
+        },
+        "context": {"$ref": "#/$defs/context"}
+      }
+    },
+    "orchestrator_run": {
+      "description": "One orchestrator session: the fields of hop_run, each with the definition it has there, and the session's steps.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_ids",
+        "missing_session_ids",
+        "cc_versions",
+        "models",
+        "effort",
+        "turns",
+        "assistant_messages",
+        "tool_calls",
+        "mcp_calls",
+        "distinct_urls_fetched",
+        "tokens",
+        "cost_usd",
+        "duration_s",
+        "sandbox_violations",
+        "permission_denials",
+        "subagent_turns",
+        "compacted",
+        "peak_context_pct",
+        "stop_reasons",
+        "context",
+        "step_list"
+      ],
+      "properties": {
+        "session_ids": {"$ref": "#/$defs/hop_run/properties/session_ids"},
+        "missing_session_ids": {"$ref": "#/$defs/hop_run/properties/missing_session_ids"},
+        "cc_versions": {"$ref": "#/$defs/hop_run/properties/cc_versions"},
+        "models": {"$ref": "#/$defs/hop_run/properties/models"},
+        "effort": {"$ref": "#/$defs/hop_run/properties/effort"},
+        "turns": {"$ref": "#/$defs/hop_run/properties/turns"},
+        "assistant_messages": {"$ref": "#/$defs/hop_run/properties/assistant_messages"},
+        "tool_calls": {"$ref": "#/$defs/hop_run/properties/tool_calls"},
+        "mcp_calls": {"$ref": "#/$defs/hop_run/properties/mcp_calls"},
+        "distinct_urls_fetched": {"$ref": "#/$defs/hop_run/properties/distinct_urls_fetched"},
+        "tokens": {"$ref": "#/$defs/hop_run/properties/tokens"},
+        "cost_usd": {
+          "description": "Null while the session is still open.",
+          "$ref": "#/$defs/hop_run/properties/cost_usd"
+        },
+        "duration_s": {"$ref": "#/$defs/hop_run/properties/duration_s"},
+        "sandbox_violations": {"$ref": "#/$defs/hop_run/properties/sandbox_violations"},
+        "permission_denials": {"$ref": "#/$defs/hop_run/properties/permission_denials"},
+        "subagent_turns": {"$ref": "#/$defs/hop_run/properties/subagent_turns"},
+        "compacted": {"$ref": "#/$defs/hop_run/properties/compacted"},
+        "peak_context_pct": {"$ref": "#/$defs/hop_run/properties/peak_context_pct"},
+        "stop_reasons": {"$ref": "#/$defs/hop_run/properties/stop_reasons"},
+        "context": {"$ref": "#/$defs/hop_run/properties/context"},
+        "step_list": {"$ref": "#/$defs/step_list"}
+      }
+    },
+    "hop_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deliverable_ref",
+        "sections_present",
+        "sections_missing",
+        "self_critique_ref",
+        "gaps",
+        "acceptance",
+        "validator",
+        "grounding",
+        "checks"
+      ],
+      "properties": {
+        "deliverable_ref": {"$ref": "#/$defs/ref_or_null"},
+        "sections_present": {"$ref": "#/$defs/text_list"},
+        "sections_missing": {"$ref": "#/$defs/text_list"},
+        "self_critique_ref": {"$ref": "#/$defs/ref_or_null"},
+        "gaps": {"$ref": "#/$defs/text_list"},
+        "acceptance": {"enum": ["pass", "fail", "escalated"]},
+        "validator": {"$ref": "#/$defs/text"},
+        "grounding": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["quotes", "unmatched", "case_differs"],
+          "properties": {
+            "quotes": {"type": "integer", "minimum": 0},
+            "unmatched": {"type": "integer", "minimum": 0},
+            "case_differs": {"type": "integer", "minimum": 0}
+          }
+        },
+        "checks": {
+          "description": "One entry per rule checked. Empty if no check ran.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/check"}
+        }
+      }
+    },
+    "gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["gate", "decision", "note"],
+      "properties": {
+        "gate": {"$ref": "#/$defs/text"},
+        "decision": {"enum": ["approved", "revised", "rejected"]},
+        "note": {"$ref": "#/$defs/text_or_null"}
+      }
+    },
+    "correction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "what_was_wrong",
+        "how_found",
+        "unsupported_claims_fixed",
+        "deliverable_faults_fixed",
+        "process_errors_fixed",
+        "before_ref",
+        "after_ref",
+        "cause",
+        "fault_at",
+        "needed_info_at",
+        "instruction",
+        "instruction_fault",
+        "context_verdict"
+      ],
+      "properties": {
+        "what_was_wrong": {"$ref": "#/$defs/text"},
+        "how_found": {"$ref": "#/$defs/text"},
+        "unsupported_claims_fixed": {"$ref": "#/$defs/unsupported_claims_fixed"},
+        "deliverable_faults_fixed": {"$ref": "#/$defs/deliverable_faults_fixed"},
+        "process_errors_fixed": {"$ref": "#/$defs/process_errors_fixed"},
+        "before_ref": {"$ref": "#/$defs/ref_or_null"},
+        "after_ref": {"$ref": "#/$defs/ref_or_null"},
+        "cause": {"$ref": "#/$defs/text_or_null"},
+        "fault_at": {
+          "description": "Where the fault was made. Null if not known.",
+          "$ref": "#/$defs/place_or_null"
+        },
+        "needed_info_at": {
+          "description": "Where the information that would have prevented the fault was. Null if not known, or if no session held it.",
+          "$ref": "#/$defs/place_or_null"
+        },
+        "instruction": {
+          "description": "The one instruction behind the fault: the one whose text was not followed or would have to change. Two faults with different instructions are two corrections. Null exactly when instruction_fault is none or null.",
+          "$ref": "#/$defs/instruction_or_null"
+        },
+        "instruction_fault": {
+          "description": "not_followed: the text was right but was not followed. wrong: the text was followed and led to the fault (incorrect, unclear or outdated). missing: the text should have covered this and did not; instruction then names the section where the text belongs, or the closest existing one. none: looked at, and no instruction was behind it. Null: not known.",
+          "enum": ["not_followed", "wrong", "missing", "none", null]
+        },
+        "context_verdict": {
+          "description": "Whether context pressure caused the fault. possible: assessed but not settled. Null: not assessed, which is allowed on every correction.",
+          "enum": ["likely", "possible", "ruled_out", null]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["instruction_fault"],
+            "properties": {"instruction_fault": {"enum": ["not_followed", "wrong", "missing"]}}
+          },
+          "then": {"properties": {"instruction": {"not": {"type": "null"}}}}
+        },
+        {
+          "if": {
+            "required": ["instruction_fault"],
+            "properties": {"instruction_fault": {"enum": ["none", null]}}
+          },
+          "then": {"properties": {"instruction": {"type": "null"}}}
+        }
+      ]
+    },
+    "instruction_or_null": {
+      "description": "One section of a rule file. Whether the file and the heading exist is not checked here.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["path", "heading"],
+      "properties": {
+        "path": {
+          "description": "The rule file, relative to the harness repo root, with / between its parts. Each file has one spelling: not empty, not absolute, no ~ or drive letter at the start, no backslash, no empty, . or .. part, no line break and no outer spaces.",
+          "type": "string",
+          "not": {
+            "type": "string",
+            "pattern": "^~|^[A-Za-z]:|\\\\|(^|/)\\.{0,2}(/|$)|[\\r\\n]|^\\s|\\s$"
+          }
+        },
+        "heading": {
+          "description": "The exact text of the section heading, without the # marks in front. Not empty, no line break and no outer spaces.",
+          "type": "string",
+          "not": {
+            "type": "string",
+            "pattern": "^$|^#+(\\s|$)|[\\r\\n]|^\\s|\\s$"
+          }
+        }
+      }
+    },
+    "place_or_null": {
+      "description": "A place in a session, by number. Never the text found there.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["session_id", "reply", "step"],
+      "properties": {
+        "session_id": {"type": "string", "minLength": 1},
+        "reply": {
+          "description": "The n of a point in the context of that session. Null if not known.",
+          "type": ["integer", "null"],
+          "minimum": 1
+        },
+        "step": {
+          "description": "The n of a step in the step list that covers that session. Null if not known, or if it was no step.",
+          "type": ["integer", "null"],
+          "minimum": 1
+        }
+      }
+    },
+    "rule_change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["files", "commit", "worker_updates_entry", "triggered_by_event"],
+      "properties": {
+        "files": {"$ref": "#/$defs/text_list"},
+        "commit": {"$ref": "#/$defs/text_or_null"},
+        "worker_updates_entry": {"$ref": "#/$defs/text_or_null"},
+        "triggered_by_event": {"$ref": "#/$defs/text_or_null"}
+      }
+    },
+    "outcome": {
+      "description": "What the owner reports when the task closes. What another event already holds is not repeated here. A fault that the owner reports at close is its own correction.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["date", "error_cost", "used_as_deliverable", "eval_result", "harness_issues"],
+      "properties": {
+        "date": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+        "error_cost": {"description": "Null if not known.", "$ref": "#/$defs/text_or_null"},
+        "used_as_deliverable": {"description": "Null if not known.", "$ref": "#/$defs/text_or_null"},
+        "eval_result": {"description": "Filled in even when no eval ran.", "$ref": "#/$defs/text"},
+        "harness_issues": {"$ref": "#/$defs/text"}
+      }
+    },
+    "archived": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["archive_path", "reason"],
+      "properties": {
+        "archive_path": {"$ref": "#/$defs/text"},
+        "reason": {"$ref": "#/$defs/text"}
+      }
+    }
+  }
+}

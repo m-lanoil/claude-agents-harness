@@ -19,7 +19,7 @@ import pytest
 pytest.importorskip("jsonschema.validators")
 
 SCRIPT_DIR = Path(__file__).resolve().parent.parent
-SCHEMA = SCRIPT_DIR.parent / "contracts" / "trace.v0.2.schema.json"
+SCHEMA = SCRIPT_DIR.parent / "contracts" / "trace.v0.3.schema.json"
 TASK = "2026-12-09-example-task"
 TOPIC = "topic_x"
 SECRET = "SECRET-PROMPT-4b2d"
@@ -166,7 +166,8 @@ class Env:
         return self.event("correction", {"what_was_wrong": "w", "how_found": "h", "unsupported_claims_fixed": None,
                                          "deliverable_faults_fixed": None, "process_errors_fixed": None,
                                          "before_ref": before_ref, "after_ref": None, "cause": None,
-                                         "fault_at": None, "needed_info_at": None, **places}, ts)
+                                         "fault_at": None, "needed_info_at": None, "instruction": None,
+                                         "instruction_fault": None, "context_verdict": None, **places}, ts)
 
     def write(self, live=None, rebuilt=None):
         if live is not None:
@@ -269,6 +270,25 @@ def test_real_shaped_task_exports_every_event_in_time_order(run, env):
     assert "exported 17 event(s)" in out and "cross-check: not run" in out
 
 
+def test_a_correction_and_an_outcome_of_v0_3_are_exported_as_recorded(run, env):
+    instruction = {"path": "workers/developer/CLAUDE.md", "heading": "Grounding Protocol"}
+    outcome = {"date": "2026-12-09", "error_cost": None, "used_as_deliverable": "yes",
+               "eval_result": "n/a", "harness_issues": "none"}
+    env.write([env.correction("2026-12-09T10:00:00Z", instruction=instruction,
+                              instruction_fault="not_followed", context_verdict="possible"),
+               env.event("outcome", outcome, "2026-12-09T11:00:00Z", source="owner")])
+    code, _, err = run()
+    assert code == 0, err
+    correction, closed = env.events()
+    assert correction["data"]["instruction"] == instruction
+    assert correction["data"]["instruction_fault"] == "not_followed"
+    assert correction["data"]["context_verdict"] == "possible"
+    assert closed["data"] == outcome
+    assert env.manifest()["schema_version"] == "0.3"
+    for event in (correction, closed):
+        assert list(validator().iter_errors(event)) == []
+
+
 def test_same_ts_orders_by_hop_then_file_then_line(run, env):
     ts = "2026-12-09T10:00:00Z"
     live = [env.gate(ts, hop=2, event_id="live-hop2"), env.gate(ts, hop=1, event_id="live-hop1"),
@@ -363,8 +383,8 @@ def test_a_hop_needs_each_of_its_events_exactly_once(run, env, name, count):
 def test_an_event_of_another_schema_version_is_named_as_the_cause(run, env):
     env.write([env.gate("2026-12-09T10:00:00Z"), {**env.gate("2026-12-09T10:00:01Z"), "schema_version": "0.1"}])
     code, _, err = run()
-    assert code == 2 and "trace_live line 2: schema_version is not 0.2" in err
-    assert "1 of them events of another schema version than 0.2" in err and "failed 'const'" not in err
+    assert code == 2 and "trace_live line 2: schema_version is not 0.3" in err
+    assert "1 of them events of another schema version than 0.3" in err and "failed 'const'" not in err
     assert not env.bundle.exists()
 
 
@@ -573,7 +593,7 @@ def test_manifest_fields(run, env):
     env.write([env.gate("2026-12-09T10:00:00Z")])
     assert run()[0] == 0
     manifest = env.manifest()
-    assert manifest["bundle_format"] == 1 and manifest["schema_version"] == "0.2"
+    assert manifest["bundle_format"] == 1 and manifest["schema_version"] == "0.3"
     assert manifest["task_id"] == TASK and manifest["topic"] == TOPIC
     assert manifest["harness_commit"] == "abc123" and manifest["harness_dirty"] is True
     assert manifest["exported_at"].endswith("Z")

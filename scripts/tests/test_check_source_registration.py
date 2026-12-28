@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 SCRIPT_DIR = Path(__file__).resolve().parent.parent
-SCHEMA_PATH = SCRIPT_DIR.parent / "contracts" / "trace.v0.2.schema.json"
+SCHEMA_PATH = SCRIPT_DIR.parent / "contracts" / "trace.v0.3.schema.json"
 SECRET = "SECRET-TEXT-3e70"
 S1 = "11111111-1111-4111-8111-111111111111"
 S3 = "33333333-3333-4333-8333-333333333333"

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "summarize_transcripts.py"
-SCHEMA_PATH = Path(__file__).resolve().parents[2] / "contracts" / "trace.v0.2.schema.json"
+SCHEMA_PATH = Path(__file__).resolve().parents[2] / "contracts" / "trace.v0.3.schema.json"
 SECRET = "SECRET-TEXT-7f3a"
 S1 = "11111111-1111-4111-8111-111111111111"
 S2 = "22222222-2222-4222-8222-222222222222"
@@ -448,7 +448,7 @@ def test_main_replies_carry_the_place_time_and_output_of_their_first_line(reader
     ]
 
 
-def test_compactions_fit_contract_v0_2(reader):
+def test_compactions_fit_contract_v0_3(reader):
     validators = pytest.importorskip("jsonschema.validators")
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     validator = validators.Draft202012Validator({"$defs": schema["$defs"], "$ref": "#/$defs/compaction"})
