@@ -45,6 +45,7 @@ SERVER_FILE = re.compile(r"servers/([^/]+)/server\.py")
 # {template in logs/: the log that is made from it}. "{server}" makes one log for each server.
 LOG_TEMPLATES = {
     "CAUGHT_HALLUCINATIONS_TEMPLATE.md": "caught_hallucinations.md",
+    "COORDINATOR_RUNS_TEMPLATE.md": "coordinator_runs.md",
     "SERVER_LOG_TEMPLATE.md": "{server}.md",
     "TOOL_LOG_TEMPLATE.md": "TOOL_LOG.md",
     "TRACE_DENYLIST_TEMPLATE.txt": "trace_denylist.txt",

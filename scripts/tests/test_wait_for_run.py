@@ -38,7 +38,7 @@ class Run:
 
         self.module, self.monkeypatch = wait_for_run, monkeypatch
         self.repo = tmp_path
-        self.log = tmp_path / "logs" / "worker_updates.md"
+        self.log = tmp_path / "logs" / "coordinator_runs.md"
         self.log.parent.mkdir()
         self.log.write_text(f"# Log\n{OLD}\n", encoding="utf-8")
         self.looks, self.clock = [], 0.0
@@ -150,4 +150,4 @@ def test_it_looks_for_the_coordinator_and_writes_nothing(run):
     run((True, []), (False, []))
     assert run.commands[0] == ["pgrep", "-f", "[Pp]ython -m coordinator"]
     assert run.log.read_bytes() == before
-    assert [path.name for path in run.repo.rglob("*")] == ["logs", "worker_updates.md"]
+    assert [path.name for path in run.repo.rglob("*")] == ["logs", "coordinator_runs.md"]

@@ -80,7 +80,8 @@ def test_every_local_file_is_made_from_its_template(clone):
     made = set(after) - set(before)
     settings = {name.replace(".template.json", ".json") for name in clone.tracked if name.endswith(".template.json")}
     servers = {"doc_render.md", "docs_fetcher.md", "system_monitor.md", "web_search.md"}
-    logs = {"TOOL_LOG.md", "TRACK_RECORD.md", "worker_updates.md", "caught_hallucinations.md", "trace_denylist.txt"} | servers
+    logs = {"TOOL_LOG.md", "TRACK_RECORD.md", "worker_updates.md", "coordinator_runs.md", "caught_hallucinations.md",
+            "trace_denylist.txt"} | servers
     assert made == settings | {f"logs/{log}" for log in logs}
     assert {".mcp.json", ORCHESTRATOR, "workers/scout/.mcp.json", "servers/docs_fetcher/clis.json"} <= settings
     assert all(after[name] == text for name, text in before.items())
@@ -134,6 +135,7 @@ def test_the_logs_have_no_example_rows_and_their_readers_accept_them(clone, scri
     assert not [name for name, text in logs.items() if "YYYY-MM-DD" in text or "[server_name]" in text]
     assert logs["web_search.md"].startswith("# web_search Log\n") and "## Audited" in logs["web_search.md"]
     assert logs["worker_updates.md"].endswith("|-----------|\n")
+    assert logs["coordinator_runs.md"].endswith("|--------|\n")
 
     import check_server_freshness
     import clean_trace

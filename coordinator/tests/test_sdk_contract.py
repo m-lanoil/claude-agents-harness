@@ -196,8 +196,8 @@ def spy_options(monkeypatch):
 
 @pytest.fixture
 def log_path(tmp_path, monkeypatch):
-    path = tmp_path / "worker_updates.md"
-    monkeypatch.setattr(orchestrator, "_WORKER_UPDATES_LOG", path)
+    path = tmp_path / "coordinator_runs.md"
+    monkeypatch.setattr(orchestrator, "_RUN_LOG", path)
     return path
 
 

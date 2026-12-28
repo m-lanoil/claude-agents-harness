@@ -102,7 +102,7 @@ class Env:
             d = tmp_path / "workers" / name
             d.mkdir(parents=True)
             self.dirs[name] = d
-        self.log_path = tmp_path / "worker_updates.md"
+        self.log_path = tmp_path / "coordinator_runs.md"
         self.output_root = tmp_path / "output"
         self.final = self.output_root / "final_outputs" / "topic_x" / "report.md"
         self.record_dir = self.output_root / "intermediate_outputs" / "topic_x"
@@ -169,7 +169,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator, "build_validator_options", lambda: {"validator": True})
     monkeypatch.setattr(orchestrator, "input", fake_input, raising=False)
     monkeypatch.setattr(orchestrator, "WORKER_DIRS", dict(e.dirs))
-    monkeypatch.setattr(orchestrator, "_WORKER_UPDATES_LOG", e.log_path)
+    monkeypatch.setattr(orchestrator, "_RUN_LOG", e.log_path)
     return e
 
 
@@ -434,7 +434,7 @@ def test_write_failure_warns_logs_and_lets_the_hop_finish(env, capsys):
 
 def test_failed_entry_is_included_by_the_next_successful_write(tmp_path, monkeypatch):
     log_path = tmp_path / "log.md"
-    monkeypatch.setattr(orchestrator, "_WORKER_UPDATES_LOG", log_path)
+    monkeypatch.setattr(orchestrator, "_RUN_LOG", log_path)
     blocker = tmp_path / "blocker"
     blocker.write_text("file", encoding="utf-8")
     rec = orchestrator._BriefRecord(blocker / "sub", 1, "developer", "20261120-101500")
@@ -448,7 +448,7 @@ def test_failed_entry_is_included_by_the_next_successful_write(tmp_path, monkeyp
 
 
 def test_log_failure_during_a_write_failure_does_not_raise(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(orchestrator, "_WORKER_UPDATES_LOG", tmp_path)  # a directory: open() raises OSError
+    monkeypatch.setattr(orchestrator, "_RUN_LOG", tmp_path)  # a directory: open() raises OSError
     blocker = tmp_path / "blocker"
     blocker.write_text("file", encoding="utf-8")
     rec = orchestrator._BriefRecord(blocker / "sub", 1, "developer", "20261120-101500")
