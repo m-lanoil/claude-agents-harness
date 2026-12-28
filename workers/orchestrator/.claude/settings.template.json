@@ -1,4 +1,7 @@
 {
+  "env": {
+    "HARNESS_EXCHANGE_DIR": "<YOUR_HARNESS_EXCHANGE_ROOT>"
+  },
   "hooks": {
     "SessionStart": [
       {
@@ -45,6 +48,8 @@
               "--root",
               "<YOUR_HARNESS_EVALS_ROOT>",
               "--root",
+              "<YOUR_HARNESS_EXCHANGE_ROOT>",
+              "--root",
               "/tmp/claude-<YOUR_UID>",
               "--optional-root",
               "/tmp/claude",
@@ -88,6 +93,8 @@
               "${CLAUDE_PROJECT_DIR}/../..",
               "--root",
               "<YOUR_HARNESS_EVALS_ROOT>",
+              "--root",
+              "<YOUR_HARNESS_EXCHANGE_ROOT>",
               "--root",
               "/tmp/claude-<YOUR_UID>",
               "--optional-root",
@@ -133,6 +140,8 @@
               "--root",
               "<YOUR_HARNESS_EVALS_ROOT>",
               "--root",
+              "<YOUR_HARNESS_EXCHANGE_ROOT>",
+              "--root",
               "/tmp/claude-<YOUR_UID>",
               "--optional-root",
               "/tmp/claude",
@@ -175,6 +184,8 @@
               "${CLAUDE_PROJECT_DIR}/../..",
               "--root",
               "<YOUR_HARNESS_EVALS_ROOT>",
+              "--root",
+              "<YOUR_HARNESS_EXCHANGE_ROOT>",
               "--root",
               "/tmp/claude-<YOUR_UID>",
               "--optional-root",
@@ -227,6 +238,7 @@
       "allowWrite": [
         "<YOUR_PROJECT_ROOT>",
         "<YOUR_HARNESS_EVALS_ROOT>",
+        "<YOUR_HARNESS_EXCHANGE_ROOT>",
         "~/.cache/uv"
       ],
       "denyWrite": [

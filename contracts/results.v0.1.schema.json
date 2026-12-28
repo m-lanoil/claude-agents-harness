@@ -1,0 +1,314 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Harness eval results, results_version 0.1",
+  "description": "DRAFT: this format may change without a new version until the harness first reads it. One JSON file holds the eval results of every task in the exchange and is replaced as a whole. It holds facts only: no thresholds and no advice. Every figure keeps the event_ids it came from. Null means unknown, never zero. contracts/EXCHANGE.md says where the file is and how to read it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "results_version",
+    "made_at",
+    "harness_evals_commit",
+    "harness_evals_dirty",
+    "coverage",
+    "tasks"
+  ],
+  "properties": {
+    "results_version": {"const": "0.1"},
+    "made_at": {"$ref": "#/$defs/time"},
+    "harness_evals_commit": {
+      "description": "The commit of harness-evals that made the file. Null if git could not tell.",
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "harness_evals_dirty": {
+      "description": "Whether harness-evals had uncommitted changes. Null exactly when the commit is null.",
+      "type": ["boolean", "null"]
+    },
+    "coverage": {
+      "description": "One entry per task that has a delivery, sorted by task_id.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/coverage_entry"}
+    },
+    "tasks": {
+      "description": "One entry per evaluated task, sorted by task_id. A refused task is only in coverage.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/task"}
+    }
+  },
+  "allOf": [
+    {
+      "if": {"required": ["harness_evals_commit"], "properties": {"harness_evals_commit": {"type": "null"}}},
+      "then": {"properties": {"harness_evals_dirty": {"type": "null"}}}
+    },
+    {
+      "if": {"required": ["harness_evals_commit"], "properties": {"harness_evals_commit": {"type": "string"}}},
+      "then": {"properties": {"harness_evals_dirty": {"not": {"type": "null"}}}}
+    }
+  ],
+  "$defs": {
+    "count": {"type": "integer", "minimum": 0},
+    "event_id": {"type": "string", "minLength": 1},
+    "event_id_or_null": {"type": ["string", "null"], "minLength": 1},
+    "event_ids": {"type": "array", "items": {"$ref": "#/$defs/event_id"}},
+    "time": {
+      "description": "UTC with six decimals. All times have this one form, so their text order is their time order.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"
+    },
+    "cost_usd": {"type": ["number", "null"], "minimum": 0},
+    "peak_context_pct": {"type": ["number", "null"], "minimum": 0, "maximum": 100},
+    "compacted": {"type": ["boolean", "null"]},
+    "coverage_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["task_id", "delivery", "manifest_sha256", "status", "reason"],
+      "properties": {
+        "task_id": {"description": "The name of the task's folder.", "type": "string", "minLength": 1},
+        "delivery": {"description": "The number of the delivery used, the task's highest.", "type": "integer", "minimum": 1},
+        "manifest_sha256": {
+          "description": "sha256 of the bytes of manifest.json. Null if it could not be read as a manifest.",
+          "type": ["string", "null"],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "status": {"enum": ["evaluated", "refused"]},
+        "reason": {
+          "description": "Why the delivery was refused, in one line. Null when it was evaluated.",
+          "type": ["string", "null"],
+          "minLength": 1,
+          "not": {"type": "string", "pattern": "[\\r\\n]"}
+        }
+      },
+      "allOf": [
+        {
+          "if": {"required": ["status"], "properties": {"status": {"const": "evaluated"}}},
+          "then": {
+            "properties": {
+              "manifest_sha256": {"not": {"type": "null"}},
+              "reason": {"type": "null"}
+            }
+          }
+        },
+        {
+          "if": {"required": ["status"], "properties": {"status": {"const": "refused"}}},
+          "then": {"properties": {"reason": {"not": {"type": "null"}}}}
+        }
+      ]
+    },
+    "total": {
+      "description": "A sum over events. value adds the known values, not rounded, and is null exactly when none is known. known and null count the events with and without a value, and event_ids lists all of them. 0 known and 0 null means that no event carries the figure.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "known", "null", "event_ids"],
+      "properties": {
+        "value": {"type": ["number", "null"], "minimum": 0},
+        "known": {"$ref": "#/$defs/count"},
+        "null": {"$ref": "#/$defs/count"},
+        "event_ids": {"$ref": "#/$defs/event_ids"}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["known"], "properties": {"known": {"const": 0}}},
+          "then": {"properties": {"value": {"type": "null"}}}
+        },
+        {
+          "if": {"required": ["known"], "properties": {"known": {"type": "integer", "minimum": 1}}},
+          "then": {"properties": {"value": {"not": {"type": "null"}}}}
+        }
+      ]
+    },
+    "counted_events": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["count", "event_ids"],
+      "properties": {
+        "count": {"$ref": "#/$defs/count"},
+        "event_ids": {"$ref": "#/$defs/event_ids"}
+      }
+    },
+    "task": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id",
+        "schema_version",
+        "date",
+        "workers",
+        "gates",
+        "corrections",
+        "fix_counts",
+        "worker_cost_usd",
+        "orchestrator_cost_usd",
+        "hops",
+        "orchestrator_sessions"
+      ],
+      "properties": {
+        "task_id": {"type": "string", "minLength": 1},
+        "schema_version": {"description": "The trace schema version of the task's bundle.", "type": "string", "minLength": 1},
+        "date": {
+          "description": "The date of the task's last outcome, as written there. Null, with no event_id, if it has none.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["value", "event_ids"],
+          "properties": {
+            "value": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+            "event_ids": {"$ref": "#/$defs/event_ids"}
+          }
+        },
+        "workers": {
+          "description": "Sorted by name. The event_ids are the briefs that name the worker.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["worker", "event_ids"],
+            "properties": {
+              "worker": {"type": "string"},
+              "event_ids": {"$ref": "#/$defs/event_ids"}
+            }
+          }
+        },
+        "gates": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["count", "by_decision"],
+          "properties": {
+            "count": {"$ref": "#/$defs/count"},
+            "by_decision": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["approved", "revised", "rejected"],
+              "properties": {
+                "approved": {"$ref": "#/$defs/counted_events"},
+                "revised": {"$ref": "#/$defs/counted_events"},
+                "rejected": {"$ref": "#/$defs/counted_events"}
+              }
+            }
+          }
+        },
+        "corrections": {"$ref": "#/$defs/counted_events"},
+        "fix_counts": {
+          "description": "From the correction events, each field over only the corrections that carry it. claims_fixed is trace schema 0.1; the other three are 0.2. They are never added together or converted.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "claims_fixed",
+            "unsupported_claims_fixed",
+            "deliverable_faults_fixed",
+            "process_errors_fixed"
+          ],
+          "properties": {
+            "claims_fixed": {"$ref": "#/$defs/total"},
+            "unsupported_claims_fixed": {"$ref": "#/$defs/total"},
+            "deliverable_faults_fixed": {"$ref": "#/$defs/total"},
+            "process_errors_fixed": {"$ref": "#/$defs/total"}
+          }
+        },
+        "worker_cost_usd": {"description": "Over the hop_run events.", "$ref": "#/$defs/total"},
+        "orchestrator_cost_usd": {
+          "description": "Over the orchestrator_run events. Trace schema 0.1 has none, so there it is null with 0 known and 0 null.",
+          "$ref": "#/$defs/total"
+        },
+        "hops": {
+          "description": "Sorted by hop number; a hop_run without a hop number comes last.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/hop"}
+        },
+        "orchestrator_sessions": {
+          "description": "In the order of the bundle.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/orchestrator_session"}
+        }
+      }
+    },
+    "hop": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hop",
+        "worker",
+        "time",
+        "harness_commit",
+        "harness_dirty",
+        "cost_usd",
+        "peak_context_pct",
+        "compacted",
+        "rules",
+        "events"
+      ],
+      "properties": {
+        "hop": {"description": "Null for a hop_run without a hop number.", "type": ["integer", "null"]},
+        "worker": {"description": "From the brief, as are time, harness_commit and harness_dirty. All four are null without one.", "type": ["string", "null"]},
+        "time": {
+          "description": "When the brief was recorded, in the form of $defs/time.",
+          "type": ["string", "null"],
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"
+        },
+        "harness_commit": {"type": ["string", "null"], "minLength": 1},
+        "harness_dirty": {"type": ["boolean", "null"]},
+        "cost_usd": {"description": "From the hop_run, as are peak_context_pct and compacted.", "$ref": "#/$defs/cost_usd"},
+        "peak_context_pct": {"$ref": "#/$defs/peak_context_pct"},
+        "compacted": {"$ref": "#/$defs/compacted"},
+        "rules": {
+          "description": "The rule checks. Null for a hop without a brief or without a number, which is not checked.",
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": [
+            "staleness_log",
+            "fetch_checkpoint",
+            "fetch_budget",
+            "source_registration",
+            "standards_read"
+          ],
+          "properties": {
+            "staleness_log": {"$ref": "#/$defs/rule_result"},
+            "fetch_checkpoint": {"$ref": "#/$defs/rule_result"},
+            "fetch_budget": {"$ref": "#/$defs/rule_result"},
+            "source_registration": {"$ref": "#/$defs/rule_result"},
+            "standards_read": {"$ref": "#/$defs/rule_result"}
+          }
+        },
+        "events": {
+          "description": "The event_id of each event the hop's figures come from. Null if the hop has none.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["brief", "hop_run", "hop_steps", "hop_result"],
+          "properties": {
+            "brief": {"$ref": "#/$defs/event_id_or_null"},
+            "hop_run": {"$ref": "#/$defs/event_id_or_null"},
+            "hop_steps": {"$ref": "#/$defs/event_id_or_null"},
+            "hop_result": {"$ref": "#/$defs/event_id_or_null"}
+          }
+        }
+      }
+    },
+    "rule_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["result", "reason", "steps"],
+      "properties": {
+        "result": {
+          "description": "unknown: the trace cannot settle it. It is never a miss.",
+          "enum": ["pass", "miss", "unknown", "not_applicable"]
+        },
+        "reason": {"description": "One line.", "type": "string", "not": {"pattern": "[\\r\\n]"}},
+        "steps": {
+          "description": "The step numbers (n) in the hop_steps event that decided the result.",
+          "type": "array",
+          "items": {"type": "integer", "minimum": 1}
+        }
+      }
+    },
+    "orchestrator_session": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event_id", "time", "cost_usd", "peak_context_pct", "compacted"],
+      "properties": {
+        "event_id": {"$ref": "#/$defs/event_id"},
+        "time": {"description": "When the session ended.", "$ref": "#/$defs/time"},
+        "cost_usd": {"$ref": "#/$defs/cost_usd"},
+        "peak_context_pct": {"$ref": "#/$defs/peak_context_pct"},
+        "compacted": {"$ref": "#/$defs/compacted"}
+      }
+    }
+  }
+}

@@ -1,17 +1,26 @@
 #!/usr/bin/env python3
 """Export one task's trace as a self-contained, cleaned bundle.
 
-Export (writes output/final_outputs/<topic>/export/<task_id>/):
+Export (delivers <exchange>/traces/<task_id>/<n>/):
   uv run --with jsonschema python3 scripts/export_trace.py --topic <topic> --task-id <id>
-      [--orchestrator-session <id> ...] [--context-window <tokens>] [--denylist <file>]
+      [--exchange <dir>] [--orchestrator-session <id> ...] [--context-window <tokens>] [--denylist <file>]
       [--replace] [--dry-run]
       [--projects-root <dir>] [--orchestrator-dir <dir> ...] [--transcripts-dir <dir>]
 List candidate orchestrator transcripts (prints metadata only, writes nothing):
   python3 scripts/export_trace.py --list-candidates --since <time> --until <time>
       [--projects-root <dir>] [--orchestrator-dir <dir> ...] [--transcripts-dir <dir>]
 Exit codes: 0 exported, also if a step list is not complete or a check across the task gave a
-warning; 2 bad invocation, invalid or conflicting events, a broken rule, missing denylist, or a
-cleaning leftover (nothing written).
+warning; 2 bad invocation, no exchange folder, invalid or conflicting events, a broken rule,
+missing denylist or a cleaning leftover (nothing written), or a file system error while delivering.
+
+Exchange: the folder shared with the harness-evals repo, from --exchange or else the environment
+variable HARNESS_EXCHANGE_DIR; an empty value counts as not set. It must be an existing folder,
+also for --dry-run; setup_clone.py makes it, this script makes only traces/ and traces/<task_id>/
+in it. A delivery is written to a hidden folder in traces/<task_id>/ and then renamed to the task's
+next number, which is one above the highest entry there that is named by a number (from 1, no
+leading zero; other names are ignored). A delivery is never changed afterwards. A task that has a
+numbered entry stops the export unless --replace, which adds the next number. A file system error
+while delivering may leave the hidden folder behind; readers skip it.
 
 Events: output/intermediate_outputs/<topic>/trace_live_<task_id>.jsonl and
 trace_rebuilt_<task_id>.jsonl are merged (a missing file is skipped; both missing stops).
@@ -35,7 +44,7 @@ fault_at or needed_info_at that names a session, reply or step that the task doe
 go to stderr and into the manifest's "warnings", without any message text.
 
 --dry-run does all of this up to and including the leftover check, prints the same report and the
-size of events.jsonl, and writes nothing. It also runs if a bundle exists.
+size of events.jsonl, and writes nothing. It also runs if a delivery exists.
 
 Artifacts: for every *_ref of an event, the file at that repo-relative path is read. If its
 sha256 is still the ref's, a cleaned copy (clean_trace.py --kind text) is written to
@@ -66,13 +75,11 @@ prompt or answer is a flag <session_id>:<line>; flags never stop the export, and
 text is printed or stored. Dismissals are read from
 output/intermediate_outputs/<topic>/trace_dismissed_<task_id>.txt: one flag id per line,
 optionally followed by a tab and a reason.
-
-An existing bundle stops the export unless --replace, which moves it aside to
-<task_id>.replaced-<time> next to it. Nothing is deleted.
 """
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from datetime import datetime, timezone
@@ -86,6 +93,8 @@ from trace_event import Stop
 
 BUNDLE_FORMAT = 1
 DENYLIST_PATH = Path("logs") / "trace_denylist.txt"
+EXCHANGE_VARIABLE = "HARNESS_EXCHANGE_DIR"  # harness-evals uses the same name
+DELIVERY_NUMBER = re.compile(r"[1-9][0-9]*")
 CORRECTION_KEYWORDS = ("no", "wrong", "instead", "revise", "fix", "not what", "undo")
 CORRECTION_WORDS = re.compile(
     r"(?<!\w)(?:" + "|".join(re.escape(word) for word in CORRECTION_KEYWORDS) + r")(?!\w)",
@@ -732,25 +741,45 @@ def escape_line_breaks(data):
     return text.encode("utf-8")
 
 
-def write_bundle(export_root, task_id, files, stamp):
-    """Write files into export_root/<task_id>, moving an existing bundle aside first.
-    Returns (bundle dir, moved-aside dir or None)."""
-    target = export_root / task_id
-    export_root.mkdir(parents=True, exist_ok=True)
-    partial = export_root / f".{task_id}.partial-{stamp}"
+def exchange_folder(option):
+    """The exchange folder, from the option or else the environment. Raises Stop if neither names
+    an existing folder."""
+    text = option or os.environ.get(EXCHANGE_VARIABLE)
+    if not text:
+        raise Stop(f"no exchange folder: pass --exchange <dir> or set {EXCHANGE_VARIABLE}")
+    folder = Path(text)
+    if not folder.is_dir():
+        raise Stop("the exchange folder is not an existing folder; setup_clone.py --exchange makes it")
+    return folder
+
+
+def delivery_numbers(exchange, task_id):
+    """The numbers of the task's entries in the exchange, of whatever kind they are."""
     try:
-        partial.mkdir()
-    except FileExistsError:
-        raise Stop(f"{partial.name} already exists under the export folder; try again") from None
+        names = [entry.name for entry in (exchange / "traces" / task_id).iterdir()]
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise Stop(f"traces/{task_id} of the exchange cannot be read ({type(exc).__name__})") from None
+    return [int(name) for name in names if DELIVERY_NUMBER.fullmatch(name)]
+
+
+def deliver(exchange, task_id, number, files, stamp):
+    """Write files as traces/<task_id>/<number> of the exchange, complete at once. Raises OSError."""
+    task_dir = exchange / "traces" / task_id
+    # Without parents, so that an exchange folder that is gone is not made again.
+    (exchange / "traces").mkdir(exist_ok=True)
+    task_dir.mkdir(exist_ok=True)
+    partial = task_dir / f".partial-{stamp}"
+    partial.mkdir()
     (partial / "artifacts").mkdir()
     for name, data in files.items():
         (partial / name).write_bytes(data)
-    moved = None
+    target = task_dir / str(number)
+    # A rename of a folder replaces an empty folder without an error.
     if target.exists():
-        moved = export_root / f"{task_id}.replaced-{stamp}"
-        target.rename(moved)
+        raise FileExistsError(f"{number} was taken")
     partial.rename(target)
-    return target, moved
 
 
 # ---------------------------------------------------------------------------
@@ -760,8 +789,8 @@ def write_bundle(export_root, task_id, files, stamp):
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="export_trace.py",
-        description="Merge, clean and export one task's trace events and artifacts, or list "
-                    "candidate orchestrator transcripts.",
+        description="Merge and clean one task's trace events and artifacts and deliver them to the "
+                    "exchange folder, or list candidate orchestrator transcripts.",
     )
     parser.add_argument("--topic", help="folder under output/intermediate_outputs/")
     parser.add_argument("--task-id", help="<YYYY-MM-DD>-<short-slug>")
@@ -770,10 +799,12 @@ def build_parser():
     parser.add_argument("--context-window", type=int,
                         help="size in tokens of the model's context window in the orchestrator sessions")
     parser.add_argument("--denylist", help="names to redact; default logs/trace_denylist.txt")
+    parser.add_argument("--exchange", metavar="DIR",
+                        help=f"the existing folder shared with harness-evals; default: {EXCHANGE_VARIABLE}")
     parser.add_argument("--replace", action="store_true",
-                        help="move an existing bundle aside instead of stopping")
+                        help="deliver under the next number if the task has a delivery; earlier ones stay")
     parser.add_argument("--dry-run", action="store_true",
-                        help="do everything except writing the bundle, and print its size")
+                        help="do everything except writing the delivery, and print its size")
     parser.add_argument("--list-candidates", action="store_true",
                         help="list orchestrator transcripts changed between --since and --until; write nothing")
     parser.add_argument("--since", help="list-candidates: start time, ISO 8601 (no offset = local time)")
@@ -824,10 +855,12 @@ def main(argv=None):
 
     try:
         trace.check_ids(args.task_id, args.topic)
-        export_root = repo_root / "output" / "final_outputs" / args.topic / "export"
-        exists = (export_root / args.task_id).exists()
-        if exists and not args.replace and not args.dry_run:
-            raise Stop(f"a bundle for {args.task_id} already exists; pass --replace to move it aside")
+        exchange = exchange_folder(args.exchange)
+        numbers = delivery_numbers(exchange, args.task_id)
+        if numbers and not args.replace and not args.dry_run:
+            raise Stop(f"a delivery for {args.task_id} already exists; pass --replace to add the next number")
+        number = max(numbers, default=0) + 1
+        place = f"traces/{args.task_id}/{number}"
         denylist = Path(args.denylist) if args.denylist else repo_root / DENYLIST_PATH
         if not denylist.is_file():
             raise Stop("denylist not found (default logs/trace_denylist.txt); an empty file is allowed")
@@ -892,10 +925,13 @@ def main(argv=None):
         for name in ("events.jsonl", "manifest.json"):
             files[name] = escape_line_breaks(files[name])
 
-        target, moved = export_root / args.task_id, None
         if not args.dry_run:
             stamp = re.sub(r"[^0-9TZ]", "", exported_at)
-            target, moved = write_bundle(export_root, args.task_id, files, stamp)
+            try:
+                deliver(exchange, args.task_id, number, files, stamp)
+            except OSError as exc:
+                raise Stop(f"{place} was not delivered ({type(exc).__name__}); a hidden partial folder "
+                           f"may be left in traces/{args.task_id}") from None
     except Stop as exc:
         print(f"export_trace.py: error: {exc}", file=sys.stderr)
         sys.exit(2)
@@ -903,14 +939,11 @@ def main(argv=None):
     statuses = {}
     for entry in artifacts:
         statuses[entry["status"]] = statuses.get(entry["status"], 0) + 1
-    if moved is not None:
-        print(f"moved the previous bundle to {trace.repo_relative(moved, repo_root)}")
-    place = trace.repo_relative(target, repo_root)
     if args.dry_run:
         print(f"dry run: {len(events)} event(s) for {place}; nothing written")
         print(f"events.jsonl: {len(files['events.jsonl'])} bytes")
-        if exists:
-            note("a bundle for this task exists; a real export needs --replace")
+        if numbers:
+            note("a delivery for this task exists; a real export needs --replace")
     else:
         print(f"exported {len(events)} event(s) to {place}")
     report_runs(runs)

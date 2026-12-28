@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Make the local files that a fresh clone needs, from the tracked templates.
 
-Usage, from the repo root: uv run python scripts/setup_clone.py [--harness-evals <dir>] [--dry-run]
+Usage, from the repo root:
+  uv run python scripts/setup_clone.py --harness-evals <dir> --exchange <dir> [--dry-run]
+Both folders are required: the trace, evals, feedback loop needs both.
 Installs nothing and never changes a file that exists, so it can be run again at any time.
 Standard library only. macOS and Linux.
 Exit codes: 0 everything is in place; 1 something needs you (a line starts with "!"); 2 stopped
@@ -12,11 +14,11 @@ What it makes:
   Example addresses (example.com) are left out, so that nobody can fetch them as approved sources.
 - The logs of LOG_TEMPLATES, without example rows. Those of MADE_BY_SCRIPTS are not made.
 - The folders in the repo that a capture hook requires and that are missing.
+- The exchange folder, shared with harness-evals, if it is missing. Its parent must exist.
 
 Placeholders:
 - <YOUR_PROJECT_ROOT> is the folder of this repo, <YOUR_UID> your user ID.
-- <YOUR_HARNESS_EVALS_ROOT> is --harness-evals. Without it, every list entry that names the folder is left
-  out, together with the option (such as --root) before it.
+- <YOUR_HARNESS_EVALS_ROOT> is --harness-evals, <YOUR_HARNESS_EXCHANGE_ROOT> is --exchange.
 
 A path may have only the letters, digits and signs of PLAIN_CHARACTER in capture_steps.py. A space or
 a quote would break the SessionStart commands without a message, a "*" would change the meaning of
@@ -36,6 +38,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 PROJECT = "<YOUR_PROJECT_ROOT>"
 USER_ID = "<YOUR_UID>"
 HARNESS_EVALS = "<YOUR_HARNESS_EVALS_ROOT>"
+EXCHANGE = "<YOUR_HARNESS_EXCHANGE_ROOT>"
 ANY_PLACEHOLDER = re.compile(r"<YOUR_[A-Z_]+>")
 PLAIN_PATH = re.compile(rf"/{capture_steps.PLAIN_CHARACTER}*")
 EXAMPLE_URL = re.compile(r"https://(?:[\w-]+\.)*example\.com(?:/.*)?")
@@ -119,23 +122,15 @@ def log_text(template_text, server):
 
 
 def filled(value, values):
-    """A JSON value with its placeholders filled in. values: {placeholder: text, or None to leave out
-    the list entries that name it}."""
+    """A JSON value with its placeholders filled in. values: {placeholder: text}."""
     if isinstance(value, dict):
         return {key: filled(item, values) for key, item in value.items()
                 if not (isinstance(item, str) and EXAMPLE_URL.fullmatch(item))}
     if isinstance(value, list):
-        kept = []
-        for item in value:
-            if isinstance(item, str) and any(text is None and name in item for name, text in values.items()):
-                if kept and isinstance(kept[-1], str) and kept[-1].startswith("--"):
-                    kept.pop()
-                continue
-            kept.append(filled(item, values))
-        return kept
+        return [filled(item, values) for item in value]
     if isinstance(value, str):
         for name, text in values.items():
-            value = value if text is None else value.replace(name, text)
+            value = value.replace(name, text)
     return value
 
 
@@ -167,28 +162,34 @@ def missing_roots(settings, local, repo_root):
     return inside, outside
 
 
-def check_paths(repo_root, evals):
-    for name, path in (("repo", repo_root), ("--harness-evals", evals)):
-        if path is not None and not PLAIN_PATH.fullmatch(str(path)):
+def check_paths(repo_root, evals, exchange):
+    repo, evals_named, exchange_named = ("this repo", repo_root), ("--harness-evals", evals), ("--exchange", exchange)
+    for name, path in (("repo", repo_root), evals_named, exchange_named):
+        if not PLAIN_PATH.fullmatch(str(path)):
             raise Stop(f"the path of the {name} folder has a space or another character that the settings cannot "
                        f"hold: {path}\nUse a path with letters, digits and _ @ % + = : , . - only")
-    if evals is None:
-        return
     if not evals.is_dir():
         raise Stop(f"--harness-evals is not a folder: {evals}")
-    if capture_steps.below(evals, repo_root) is not None or capture_steps.below(repo_root, evals) is not None:
-        raise Stop("--harness-evals and this repo must not lie in each other")
+    if exchange.exists() and not exchange.is_dir():
+        raise Stop(f"--exchange is not a folder: {exchange}")
+    if not exchange.is_dir() and not exchange.parent.is_dir():
+        raise Stop(f"the folder that should hold --exchange does not exist: {exchange.parent}")
+    for (first, a), (second, b) in ((repo, evals_named), (repo, exchange_named), (evals_named, exchange_named)):
+        if capture_steps.below(a, b) is not None or capture_steps.below(b, a) is not None:
+            raise Stop(f"{first} and {second} must not lie in each other")
 
 
 class Plan:
-    """files: {path: text}. evals_files: those that name the harness-evals folder. folders, outside: what
-    missing_roots() found, sorted. All paths but those of outside are relative to the repo."""
+    """files: {path: text}. evals_files, exchange_files: those that name the harness-evals folder or the
+    exchange folder. folders, outside: what missing_roots() found, sorted, without the exchange folder,
+    which is made. All paths but those of outside are relative to the repo."""
 
-    def __init__(self, repo_root, evals):
-        check_paths(repo_root, evals)
+    def __init__(self, repo_root, evals, exchange):
+        check_paths(repo_root, evals, exchange)
         tracked = tracked_files(repo_root)
-        values = {PROJECT: str(repo_root), USER_ID: str(os.getuid()), HARNESS_EVALS: None if evals is None else str(evals)}
-        self.files, self.evals_files, folders, outside = {}, set(), set(), set()
+        values = {PROJECT: str(repo_root), USER_ID: str(os.getuid()), HARNESS_EVALS: str(evals),
+                  EXCHANGE: str(exchange)}
+        self.files, self.evals_files, self.exchange_files, folders, outside = {}, set(), set(), set(), set()
         for template in tracked:
             if not template.endswith(JSON_TEMPLATE):
                 continue
@@ -201,6 +202,8 @@ class Plan:
             self.files[local] = json.dumps(content, indent=2, ensure_ascii=False) + "\n"
             if HARNESS_EVALS in text:
                 self.evals_files.add(local)
+            if EXCHANGE in text:
+                self.exchange_files.add(local)
             inside, elsewhere = missing_roots(content, local, repo_root)
             folders |= inside
             outside |= elsewhere
@@ -210,7 +213,7 @@ class Plan:
             left = ANY_PLACEHOLDER.search(text)
             if left:
                 raise Stop(f"the template of {local} has a placeholder that this script does not know: {left.group()}")
-        self.folders, self.outside = sorted(folders), sorted(outside)
+        self.folders, self.outside = sorted(folders), sorted(outside - {str(exchange)})
 
     @staticmethod
     def read(path, name):
@@ -235,9 +238,8 @@ def create(path, text):
         raise
 
 
-def faults_of_kept(path, evals):
-    """What is wrong with a file that was there before. evals: the harness-evals folder that it should
-    name, or None."""
+def faults_of_kept(path, named):
+    """What is wrong with a file that was there before. named: [(option, folder)] that it should name."""
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
@@ -245,15 +247,32 @@ def faults_of_kept(path, evals):
     if path.suffix != ".json":  # a log may speak of a placeholder
         return []
     found = [f"still has {name}" for name in sorted(set(ANY_PLACEHOLDER.findall(text)))]
-    if evals is not None and str(evals) not in text:
-        found.append("does not name the --harness-evals folder; add it, or move the file away and run this again")
+    for option, folder in named:
+        # With the quotes: one folder's path may be the start of the other's.
+        if f'"{folder}"' not in text:
+            found.append(f"does not name the {option} folder; add it, or move the file away and run this again")
     return found
 
 
-def make(plan, repo_root, evals, dry_run):
+def make_exchange(exchange, dry_run):
+    """Make the exchange folder if it is missing and print its line. Returns whether it is in order."""
+    if exchange.is_dir():
+        print(f"kept  {exchange}/")
+        return True
+    try:
+        if not dry_run:
+            exchange.mkdir()
+    except OSError as exc:
+        print(f"! {exchange}/ could not be made ({type(exc).__name__})")
+        return False
+    print(f"{'would make' if dry_run else 'made'}  {exchange}/")
+    return True
+
+
+def make(plan, repo_root, evals, exchange, dry_run):
     """Make what is missing and print a line for each path. Returns whether all of it is in order."""
     made = "would make" if dry_run else "made"
-    fine = True
+    fine = make_exchange(exchange, dry_run)
     for local in [*plan.files, *plan.folders]:
         path, is_folder = repo_root / local, local not in plan.files
         shown = f"{local}/" if is_folder else local
@@ -267,7 +286,10 @@ def make(plan, repo_root, evals, dry_run):
             print(f"{made}  {shown}")
         except FileExistsError:
             print(f"kept  {shown}")
-            faults = ["is not a folder"] if is_folder else faults_of_kept(path, evals if local in plan.evals_files else None)
+            named = [(option, folder) for option, folder, files in (
+                ("--harness-evals", evals, plan.evals_files), ("--exchange", exchange, plan.exchange_files))
+                if local in files]
+            faults = ["is not a folder"] if is_folder else faults_of_kept(path, named)
             for fault in faults:
                 print(f"! {shown} {fault}")
             fine = fine and not faults
@@ -324,24 +346,28 @@ def check_programs():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        prog="setup_clone.py", description="Make the local files that a fresh clone needs, from the tracked templates.")
-    parser.add_argument("--harness-evals", metavar="DIR", help="your clone of harness-evals, if you have that repo")
+        prog="setup_clone.py",
+        description="Make the local files that a fresh clone needs, from the tracked templates. --harness-evals "
+                    "and --exchange are required: the trace, evals, feedback loop needs both.")
+    parser.add_argument("--harness-evals", metavar="DIR", required=True, help="your clone of harness-evals")
+    parser.add_argument("--exchange", metavar="DIR", required=True,
+                        help="the folder shared with harness-evals; made if missing, but not its parent")
     parser.add_argument("--dry-run", action="store_true", help="show what would be made, and write nothing")
     parser.add_argument("--repo-root", default=str(REPO_ROOT), help="repo root; default: the repo holding this script")
     args = parser.parse_args(argv)
+    if not args.harness_evals or not args.exchange:
+        parser.error("--harness-evals and --exchange must not be empty")
     repo_root = Path(args.repo_root).resolve()
-    evals = Path(args.harness_evals).expanduser().resolve() if args.harness_evals else None
+    evals, exchange = (Path(text).expanduser().resolve() for text in (args.harness_evals, args.exchange))
     try:
-        plan = Plan(repo_root, evals)
+        plan = Plan(repo_root, evals, exchange)
     except Stop as exc:
         print(f"stopped, nothing was written: {exc}", file=sys.stderr)
         sys.exit(2)
 
-    fine = make(plan, repo_root, evals, args.dry_run)
+    fine = make(plan, repo_root, evals, exchange, args.dry_run)
     print("\nNot made, because their scripts make them: "
           + ", ".join(f"logs/{log}" for log in MADE_BY_SCRIPTS))
-    if evals is None:
-        print("No --harness-evals: the orchestrator's settings do not name that folder.")
     for folder in plan.outside:
         print(f"Not there yet: {folder}. Until it exists, the records of shell commands say root_missing.")
     print()
