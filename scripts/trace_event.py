@@ -11,15 +11,19 @@ Events and their options:
   correction   --what-was-wrong --how-found [--unsupported-claims-fixed <n>]
                [--deliverable-faults-fixed <n>] [--process-errors-fixed <n>]
                [--before <file>] [--after <file>] [--cause] [--fault-at <place>] [--needed-info-at <place>]
+               [--instruction-path <file>] [--instruction-heading <text>]
+               [--instruction-fault not_followed|wrong|missing|none]
+               [--context-verdict likely|possible|ruled_out]
   rule_change  --file <path> [--file ...] [--commit] [--worker-updates-entry] [--triggered-by-event]
-  outcome      --track-record <file> --line <n> [--template <file>]
+  outcome      --eval-result --harness-issues [--date <YYYY-MM-DD>] [--error-cost]
+               [--used-as-deliverable]
   archived     --archive-path <path> --reason <text>
 Exit codes: 0 event appended, 2 bad invocation, invalid event, or a trace file that holds an event
 of another schema version (nothing written).
 
 The header is filled here: event_id (a random UUID), ts (now, unless --ts), harness_commit
 (git rev-parse --verify HEAD), harness_dirty (git status --porcelain prints anything) and
-schema_version. The event is validated against contracts/trace.v0.2.schema.json before it is
+schema_version. The event is validated against contracts/trace.v0.3.schema.json before it is
 appended, and its ts must be a time datetime.fromisoformat reads with an offset (as
 export_trace.py reads it); an invalid event is printed with its errors and not written.
 
@@ -28,13 +32,23 @@ correction: a count that is left out is null (not recorded). A <place> is
 in the step list that covers the session. Give --fault-at where the fault was made, and
 --needed-info-at where the information was that would have prevented it.
 
-outcome reads one row of the owner's track-record log. The column names come from the header
-row of logs/TRACK_RECORD_TEMPLATE.md, never from the log. "Baseline estimate" and "Owner time"
-take an integer, an N-M range or n/a, optionally followed by one parenthetical, which goes to the
-matching *_note field; "not recorded" gives null. The three "... fixed" counts at the end of the row
-take an integer or "not recorded" (null). "Claims fixed", the column they replaced, is not read.
-Errors in a row name the column and never repeat the cell text; an invalid outcome event is
-printed with its values withheld.
+--instruction-fault not_followed, wrong and missing need both --instruction-path and
+--instruction-heading; none, or no fault, takes neither. The path is resolved against the current
+folder and stored relative to the repo root. It must name a Markdown file inside the repo, and the
+heading must be one of its ATX headings outside fenced code blocks, without the # marks and outer
+spaces. Both must match in exact letter case; only the repo root may be typed in another case.
+A correction with --unsupported-claims-fixed of 1 or more and no --context-verdict is recorded with
+a warning on stderr.
+
+rule_change resolves each --file the same way. A file that does not exist in that exact spelling
+(the change may have deleted it) is recorded with a warning; one outside the repo is stored as
+<redacted-path>, also with a warning.
+
+outcome holds what the owner reports at close. --date is today (local time) if left out;
+--error-cost and --used-as-deliverable are null if left out.
+
+After a correction or rule_change the stored paths are printed.
+
 *_ref values are the file's path relative to the repo root and the sha256 of its bytes now.
 archived records where a finished task's files were moved; an absolute --archive-path is
 written relative to the repo root (or as <redacted-path> if it is outside the repo).
@@ -49,10 +63,9 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = "0.2"
+SCHEMA_VERSION = "0.3"
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SCHEMA_PATH = Path("contracts") / "trace.v0.2.schema.json"
-TEMPLATE_PATH = Path("logs") / "TRACK_RECORD_TEMPLATE.md"
+SCHEMA_PATH = Path("contracts") / "trace.v0.3.schema.json"
 TASK_ID = r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9]+(-[a-z0-9]+)*"
 TOPIC = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}"
 PLACE = r"([A-Za-z0-9-]{1,64})(?:,reply=([1-9][0-9]*))?(?:,step=([1-9][0-9]*))?"
@@ -67,31 +80,15 @@ DEFAULT_SOURCE = {
     "archived": "orchestrator",
 }
 
-# Track-record template column -> outcome field, None for a column that is not read. Estimate
-# columns also fill a note field.
-OUTCOME_COLUMNS = {
-    "Date": "date",
-    "Task type": "task_type",
-    "Worker chain": "worker_chain",
-    "Baseline": "baseline",
-    "Baseline estimate": "baseline_estimate",
-    "Claims fixed": None,
-    "How found": "how_found",
-    "Used as deliverable": "used_as_deliverable",
-    "Human touchpoints": "human_touchpoints",
-    "Handed off": "handed_off",
-    "Extension needed": "extension_needed",
-    "Recurrence": "recurrence",
-    "Error cost": "error_cost",
-    "Owner time": "owner_time_min_estimate",
-    "Eval result": "eval_result",
-    "Harness issues": "harness_issues",
-    "Unsupported claims fixed": "unsupported_claims_fixed",
-    "Deliverable faults fixed": "deliverable_faults_fixed",
-    "Process errors fixed": "process_errors_fixed",
-}
 COUNT_FIELDS = ("unsupported_claims_fixed", "deliverable_faults_fixed", "process_errors_fixed")
-ESTIMATE_NOTES = {"Baseline estimate": "baseline_estimate_note", "Owner time": "owner_time_note"}
+INSTRUCTION_FAULTS = ("not_followed", "wrong", "missing", "none")
+FAULTS_WITH_INSTRUCTION = ("not_followed", "wrong", "missing")
+CONTEXT_VERDICTS = ("likely", "possible", "ruled_out")
+# An ATX heading line; group 1 is its text, with any closing # marks.
+ATX_HEADING = r" {0,3}#{1,6}(?:[ \t]+(.*))?"
+# A line that opens a code fence, also on a list item's first line: indent and marker, fence, info.
+FENCE_OPEN = r"([ \t]*(?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)?)(`{3,}|~{3,})(.*)"
+FENCE_CLOSE = r"([ \t]*)(`{3,}|~{3,})[ \t]*"
 ESTIMATE = r"([0-9]+|[0-9]+-[0-9]+|n/a)(?:\s*\((.*)\))?"
 NOT_RECORDED = "not recorded"
 SEPARATOR_CELL = r":?-+:?"
@@ -237,16 +234,8 @@ def validation_errors(validator, event):
     return sorted(errors)
 
 
-def report_invalid(event, errors, withhold_values=False):
+def report_invalid(event, errors):
     """Print an invalid event and its errors to stderr."""
-    if withhold_values:
-        shown = dict(event)
-        shown["data"] = {key: "<withheld>" for key in event.get("data", {})}
-        print("invalid event (data values withheld):", file=sys.stderr)
-        print(json.dumps(shown), file=sys.stderr)
-        for path, keyword, _ in errors:
-            print(f"  {path}: failed '{keyword}'", file=sys.stderr)
-        return
     print("invalid event:", file=sys.stderr)
     print(json.dumps(event), file=sys.stderr)
     for path, keyword, message in errors:
@@ -254,7 +243,7 @@ def report_invalid(event, errors, withhold_values=False):
 
 
 # ---------------------------------------------------------------------------
-# Track-record row
+# Table rows and estimates
 # ---------------------------------------------------------------------------
 
 def split_row(line):
@@ -263,24 +252,6 @@ def split_row(line):
     if len(text) < 2 or not text.startswith("|") or not text.endswith("|"):
         return None
     return [cell.strip().replace("\\|", "|") for cell in re.split(UNESCAPED_PIPE, text[1:-1])]
-
-
-def template_columns(template_path):
-    """The column names from the header row of the track-record template."""
-    path = Path(template_path)
-    if not path.is_file():
-        raise Stop("track-record template not found")
-    for line in path.read_text(encoding="utf-8").splitlines():
-        cells = split_row(line)
-        if cells and cells[0] == "Date":
-            unknown = [c for c in cells if c not in OUTCOME_COLUMNS]
-            if unknown or len(cells) != len(OUTCOME_COLUMNS):
-                raise Stop(
-                    f"template header has {len(cells)} columns; expected the {len(OUTCOME_COLUMNS)} "
-                    f"known ones (unknown: {', '.join(unknown) or 'none'})"
-                )
-            return cells
-    raise Stop("no header row (starting with '| Date |') in the track-record template")
 
 
 def parse_estimate(cell, column):
@@ -298,50 +269,93 @@ def parse_estimate(cell, column):
     return (int(value) if re.fullmatch(r"[0-9]+", value) else value), note
 
 
-def parse_count(cell, column):
-    """The integer in a count cell, None if it is not recorded; raise Stop naming the column,
-    without the cell text."""
-    text = cell.strip()
-    if text.lower() == NOT_RECORDED:
+# ---------------------------------------------------------------------------
+# Paths and headings
+# ---------------------------------------------------------------------------
+
+def parts_below_root(path, repo_root):
+    """The parts below repo_root of path, resolved against the current folder, as they were typed;
+    None if it is not below the root. The root itself may be typed in another case."""
+    root = Path(repo_root).resolve()
+    parts = Path(path).resolve().parts
+    count = len(root.parts)
+    if len(parts) <= count:
         return None
-    if not re.fullmatch(r"[0-9]+", text):
-        raise Stop(f"column '{column}': not an integer or \"{NOT_RECORDED}\"")
-    return int(text)
+    try:
+        same = Path(*parts[:count]).samefile(root)
+    except OSError:
+        same = False
+    return parts[count:] if same else None
 
 
-def outcome_from_row(template_path, track_record_path, line_number):
-    """The outcome data of one track-record row."""
-    columns = template_columns(template_path)
-    path = Path(track_record_path)
-    if not path.is_file():
-        raise Stop("--track-record is not a file")
-    lines = LINE_END.split(path.read_text(encoding="utf-8"))
-    if lines[-1] == "":
-        lines.pop()
-    if not 1 <= line_number <= len(lines):
-        raise Stop(f"--line {line_number} is outside the file ({len(lines)} lines)")
-    cells = split_row(lines[line_number - 1])
-    if cells is None:
-        raise Stop(f"line {line_number} is not a table row")
-    if len(cells) != len(columns):
-        raise Stop(f"line {line_number} has {len(cells)} columns; the template has {len(columns)}")
-    if all(re.fullmatch(SEPARATOR_CELL, cell) for cell in cells):
-        raise Stop(f"line {line_number} is the table's separator row")
-    if cells == columns:
-        raise Stop(f"line {line_number} is the table's header row")
+def in_listing(parts, repo_root):
+    """Whether repo_root/parts exists with every part spelled as in its folder's listing; a
+    case-insensitive file system would also open other spellings."""
+    folder = Path(repo_root)
+    for part in parts:
+        try:
+            names = [entry.name for entry in folder.iterdir()]
+        except OSError:
+            return False
+        if part not in names:
+            return False
+        folder = folder / part
+    return True
 
-    data = {}
-    for column, cell in zip(columns, cells):
-        field = OUTCOME_COLUMNS[column]
-        if field is None:
+
+def markdown_headings(text):
+    """The texts of the ATX headings outside fenced code blocks, in order."""
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    headings = []
+    fence = None  # (fence, longest indent of its closing line) while inside a code block
+    for line in LINE_END.split(text):
+        if fence is not None:
+            close = re.fullmatch(FENCE_CLOSE, line)
+            if close and len(close.group(1)) <= fence[1] and close.group(2).startswith(fence[0]):
+                fence = None
             continue
-        if column in ESTIMATE_NOTES:
-            data[field], data[ESTIMATE_NOTES[column]] = parse_estimate(cell, column)
-        elif field in COUNT_FIELDS:
-            data[field] = parse_count(cell, column)
-        else:
-            data[field] = cell
-    return data
+        opening = re.fullmatch(FENCE_OPEN, line)
+        if opening and not (opening.group(2).startswith("`") and "`" in opening.group(3)):
+            fence = (opening.group(2), len(opening.group(1)) + 3)
+            continue
+        match = re.fullmatch(ATX_HEADING, line)
+        if match:
+            title = re.sub(r"(^|[ \t]+)#+$", "", (match.group(1) or "").strip()).strip()
+            if title:
+                headings.append(title)
+    return headings
+
+
+def instruction_of(args, repo_root):
+    """{path, heading} of the instruction behind a correction, or None."""
+    path, heading, fault = args.instruction_path, args.instruction_heading, args.instruction_fault
+    if fault not in FAULTS_WITH_INSTRUCTION:
+        if path is not None or heading is not None:
+            raise Stop("--instruction-path and --instruction-heading are taken only with "
+                       "--instruction-fault not_followed, wrong or missing")
+        return None
+    if path is None or heading is None:
+        raise Stop(f"--instruction-fault {fault} needs both --instruction-path and --instruction-heading")
+    parts = parts_below_root(path, repo_root)
+    if parts is None:
+        raise Stop("--instruction-path is not a file inside the repo")
+    if not in_listing(parts, repo_root):
+        raise Stop("--instruction-path: no file in this exact spelling (letter case counts)")
+    stored = "/".join(parts)
+    file = Path(repo_root).joinpath(*parts)
+    if not file.is_file() or not re.search(r"\.(md|markdown)$", stored, re.IGNORECASE):
+        raise Stop("--instruction-path is not a Markdown file")
+    try:
+        text = file.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        raise Stop("--instruction-path cannot be read as UTF-8 text") from None
+    headings = markdown_headings(text)
+    if heading not in headings:
+        listed = "".join(f"\n  {title}" for title in headings) or " none"
+        raise Stop(f"--instruction-heading is not a heading of {stored} (letter case counts); "
+                   f"its headings:{listed}")
+    return {"path": stored, "heading": heading}
 
 
 # ---------------------------------------------------------------------------
@@ -390,6 +404,9 @@ def data_correction(args, repo_root):
         if value is not None and not Path(value).is_file():
             raise Stop(f"--{name} is not a file")
         refs[name] = file_ref_or_none(value, repo_root)
+    instruction = instruction_of(args, repo_root)
+    if (args.unsupported_claims_fixed or 0) >= 1 and args.context_verdict is None:
+        args.warnings.append("unsupported claims were fixed and no --context-verdict is given")
     return {
         "what_was_wrong": args.what_was_wrong,
         "how_found": args.how_found,
@@ -399,12 +416,26 @@ def data_correction(args, repo_root):
         "cause": args.cause,
         "fault_at": args.fault_at,
         "needed_info_at": args.needed_info_at,
+        "instruction": instruction,
+        "instruction_fault": args.instruction_fault,
+        "context_verdict": args.context_verdict,
     }
 
 
 def data_rule_change(args, repo_root):
+    files = []
+    for value in args.files:
+        parts = parts_below_root(value, repo_root)
+        if parts is None:
+            files.append(REDACTED_PATH)
+            args.warnings.append(f"a --file is outside the repo; stored as {REDACTED_PATH}")
+            continue
+        files.append("/".join(parts))
+        if not in_listing(parts, repo_root):
+            args.warnings.append(f"no file {files[-1]} in this exact spelling; recorded as that "
+                                 "(expected if the change deleted it)")
     return {
-        "files": args.files,
+        "files": files,
         "commit": args.commit,
         "worker_updates_entry": args.worker_updates_entry,
         "triggered_by_event": args.triggered_by_event,
@@ -412,8 +443,13 @@ def data_rule_change(args, repo_root):
 
 
 def data_outcome(args, repo_root):
-    template = args.template if args.template is not None else Path(repo_root) / TEMPLATE_PATH
-    return outcome_from_row(template, args.track_record, args.line)
+    return {
+        "date": args.date if args.date is not None else datetime.now().strftime("%Y-%m-%d"),
+        "error_cost": args.error_cost,
+        "used_as_deliverable": args.used_as_deliverable,
+        "eval_result": args.eval_result,
+        "harness_issues": args.harness_issues,
+    }
 
 
 def data_archived(args, repo_root):
@@ -431,6 +467,18 @@ BUILDERS = {
     "outcome": data_outcome,
     "archived": data_archived,
 }
+
+
+def stored_paths(event, data):
+    """One line for each path a correction or rule_change stored."""
+    if event == "rule_change":
+        return [f"file: {path}" for path in data["files"]]
+    if event != "correction":
+        return []
+    lines = [f"{name}: {data[name]['path']}" for name in ("before_ref", "after_ref") if data[name]]
+    if data["instruction"]:
+        lines.append(f"instruction: {data['instruction']['path']}, heading: {data['instruction']['heading']}")
+    return lines
 
 
 def build_parser():
@@ -476,6 +524,11 @@ def build_parser():
     p.add_argument("--cause")
     p.add_argument("--fault-at", type=place, metavar="PLACE", help="<session id>[,reply=<n>][,step=<n>]")
     p.add_argument("--needed-info-at", type=place, metavar="PLACE", help="the same form")
+    p.add_argument("--instruction-path", help="Markdown file of the instruction behind the fault")
+    p.add_argument("--instruction-heading", help="its section heading, without the # marks")
+    p.add_argument("--instruction-fault", choices=INSTRUCTION_FAULTS,
+                   help="all but none need the path and the heading")
+    p.add_argument("--context-verdict", choices=CONTEXT_VERDICTS, help="whether context pressure caused the fault")
 
     p = sub.add_parser("rule_change", parents=[common])
     p.add_argument("--file", action="append", default=[], dest="files", help="changed file; repeat")
@@ -484,9 +537,11 @@ def build_parser():
     p.add_argument("--triggered-by-event")
 
     p = sub.add_parser("outcome", parents=[common])
-    p.add_argument("--track-record", required=True, help="the owner's track-record log")
-    p.add_argument("--line", required=True, type=int, help="1-based line number of the row")
-    p.add_argument("--template", help="track-record template; default logs/TRACK_RECORD_TEMPLATE.md")
+    p.add_argument("--date", help="YYYY-MM-DD; default: today, local time")
+    p.add_argument("--error-cost")
+    p.add_argument("--used-as-deliverable")
+    p.add_argument("--eval-result", required=True, help="also when no eval ran")
+    p.add_argument("--harness-issues", required=True)
 
     p = sub.add_parser("archived", parents=[common])
     p.add_argument("--archive-path", required=True, help="where the task's files were moved")
@@ -497,6 +552,7 @@ def build_parser():
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
+    args.warnings = []
     repo_root = Path(args.repo_root)
     target = trace_dir(repo_root, args.topic) / f"trace_live_{args.task_id}.jsonl"
     try:
@@ -524,13 +580,17 @@ def main(argv=None):
     event["data"] = data
     errors = validation_errors(validator, event) + ts_errors(event)
     if errors:
-        report_invalid(event, errors, withhold_values=args.event == "outcome")
+        report_invalid(event, errors)
         sys.exit(2)
 
     target.parent.mkdir(parents=True, exist_ok=True)
     with target.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(event) + "\n")
     print(f"appended {args.event} {event['event_id']} to {repo_relative(target, repo_root)}")
+    for line in stored_paths(args.event, data):
+        print(f"  stored {line}")
+    for warning in args.warnings:
+        print(f"trace_event.py: warning: {warning}", file=sys.stderr)
     sys.exit(0)
 
 

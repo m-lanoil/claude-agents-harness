@@ -6,7 +6,7 @@ Usage: python3 scripts/check_source_registration.py --session-id <id> [--session
            [--watched-folder <dir> ...] [--registry-dir <dir>] [--json]
 The options are those of trace_steps.py, which reads the sessions. --registry-dir holds
 libraries.json, clis.json and other_sources.json (default: servers/docs_fetcher in the repo).
-Prints a summary, or with --json a "check" of trace contract v0.2. Writes no file. Standard
+Prints a summary, or with --json a "check" of trace contract v0.3. Writes no file. Standard
 library only.
 Exit codes: 0 pass or not_applicable, 1 fail, 2 bad input, 3 unknown, 4 the step list breaks a
 rule of the contract.

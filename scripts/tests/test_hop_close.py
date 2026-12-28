@@ -16,7 +16,7 @@ import pytest
 pytest.importorskip("jsonschema.validators")
 
 SCRIPT_DIR = Path(__file__).resolve().parent.parent
-SCHEMA = SCRIPT_DIR.parent / "contracts" / "trace.v0.2.schema.json"
+SCHEMA = SCRIPT_DIR.parent / "contracts" / "trace.v0.3.schema.json"
 SECRET = "SECRET-TEXT-9c1e"
 TASK = "2026-12-09-example-task"
 S1 = "11111111-1111-4111-8111-111111111111"
@@ -251,7 +251,7 @@ def test_coordinator_close_writes_four_valid_events(close, env):
 
 
 def test_rerun_replaces_events_in_place_and_keeps_other_lines(close, env):
-    other = {"schema_version": "0.2", "event_id": "kept", "event": "gate"}
+    other = {"schema_version": "0.3", "event_id": "kept", "event": "gate"}
     write_jsonl(env.target, [other])
     assert close()[0] == 0
     env.deliverable.write_text("# Report\n## Files staged\n## Test plan\n## Self-critique\n", encoding="utf-8")
@@ -557,12 +557,12 @@ def test_unreadable_brief_ts_is_refused_before_writing(close, env, ts):
 
 def test_upsert_keeps_a_raw_line_separator_inside_a_json_string(hc, tmp_path):
     path = tmp_path / "trace_rebuilt_x.jsonl"
-    first = '{"schema_version": "0.2", "event_id": "e1", "note": "a\u2028b"}\n'
-    path.write_text(first + '{"schema_version": "0.2", "event_id": "e2"}\n', encoding="utf-8")
+    first = '{"schema_version": "0.3", "event_id": "e1", "note": "a\u2028b"}\n'
+    path.write_text(first + '{"schema_version": "0.3", "event_id": "e2"}\n', encoding="utf-8")
     assert hc.upsert(path, [{"event_id": "e2", "note": "new"}]) == 1
     lines = path.read_text(encoding="utf-8").split("\n")
     assert [json.loads(line) for line in lines if line] == [
-        {"schema_version": "0.2", "event_id": "e1", "note": "a\u2028b"}, {"event_id": "e2", "note": "new"}]
+        {"schema_version": "0.3", "event_id": "e1", "note": "a\u2028b"}, {"event_id": "e2", "note": "new"}]
 
 
 @pytest.mark.parametrize("text, budget", [

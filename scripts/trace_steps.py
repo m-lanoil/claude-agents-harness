@@ -5,7 +5,7 @@ Usage: python3 scripts/trace_steps.py --session-id <id> [--session-id <id> ...]
            [--transcripts-dir <dir> | --projects-root <dir>] [--repo-root <dir>]
            [--watched-folder <dir> ...] [--window-tokens <n>] [--skill-shell-off] [--json]
 Prints a summary, or with --json one object {"step_list", "context"}: the parts of those names in
-trace contract v0.2. Writes no file. Standard library only.
+trace contract v0.3. Writes no file. Standard library only.
 Exit codes: 0 the step list is complete, 1 it is not complete, 2 bad input, 3 the result breaks a
 rule of the contract (the broken rules go to stderr, and nothing is printed to stdout).
 
