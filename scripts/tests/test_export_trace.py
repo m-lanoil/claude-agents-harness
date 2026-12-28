@@ -1,6 +1,6 @@
 """Tests for scripts/export_trace.py: merge, artifacts, cleaning and leftover check, the
 orchestrator cross-check, the orchestrator sessions, the checks across a task, the dry run, the
-manifest and the bundle layout.
+manifest, the bundle layout and the delivery to the exchange folder.
 
 Everything runs in tmp_path: a fake repo root with a copy of the schema, hand-built trace
 files and cut-down orchestrator transcripts with placeholder text. git_state is replaced by
@@ -10,6 +10,7 @@ the rebuilt file) without any of its text."""
 import hashlib
 import json
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -26,6 +27,11 @@ NAME = "Globex"
 S1 = "11111111-1111-4111-8111-111111111111"
 S2 = "22222222-2222-4222-8222-222222222222"
 S3 = "33333333-3333-4333-8333-333333333333"
+
+
+@pytest.fixture(autouse=True)
+def no_exchange_variable(monkeypatch):
+    monkeypatch.delenv("HARNESS_EXCHANGE_DIR", raising=False)
 
 
 @pytest.fixture
@@ -76,7 +82,9 @@ class Env:
         self.topic_dir.mkdir(parents=True)
         self.live = self.topic_dir / f"trace_live_{TASK}.jsonl"
         self.rebuilt = self.topic_dir / f"trace_rebuilt_{TASK}.jsonl"
-        self.bundle = self.repo / "output" / "final_outputs" / TOPIC / "export" / TASK
+        self.exchange = tmp_path / "exchange"
+        self.exchange.mkdir()
+        self.task_dir = self.exchange / "traces" / TASK
         self.projects = tmp_path / "projects"
         self._n = 0
 
@@ -168,6 +176,17 @@ class Env:
 
     # bundle -----------------------------------------------------------------
 
+    @property
+    def bundle(self):
+        """The task's latest delivery, or where its first one would be."""
+        entries = self.task_dir.iterdir() if self.task_dir.is_dir() else []
+        numbers = [int(p.name) for p in entries if re.fullmatch("[1-9][0-9]*", p.name) and p.is_dir()]
+        return self.task_dir / str(max(numbers, default=1))
+
+    def delivered(self):
+        """The names in the task's folder of the exchange."""
+        return sorted(p.name for p in self.task_dir.iterdir()) if self.task_dir.is_dir() else []
+
     def events(self):
         return [json.loads(line) for line in (self.bundle / "events.jsonl").read_text(encoding="utf-8").splitlines()]
 
@@ -185,9 +204,12 @@ def env(tmp_path, te, summary):
 
 @pytest.fixture
 def run(et, env, capsys):
-    def call(*extra, task=TASK, topic=TOPIC):
+    def call(*extra, task=TASK, topic=TOPIC, exchange=env.exchange):
         argv = ["--topic", topic, "--task-id", task, "--repo-root", str(env.repo),
-                "--projects-root", str(env.projects), *map(str, extra)]
+                "--projects-root", str(env.projects)]
+        if exchange is not None:
+            argv += ["--exchange", str(exchange)]
+        argv += map(str, extra)
         with pytest.raises(SystemExit) as info:
             et.main(argv)
         out = capsys.readouterr()
@@ -562,23 +584,158 @@ def test_manifest_fields(run, env):
     assert sorted(p.name for p in env.bundle.iterdir()) == ["artifacts", "events.jsonl", "manifest.json"]
 
 
-def test_existing_bundle_stops_without_replace(run, env):
+# ---------------------------------------------------------------------------
+# Delivery to the exchange folder
+# ---------------------------------------------------------------------------
+
+def one_gate(env):
     env.write([env.gate("2026-12-09T10:00:00Z")])
+
+
+def test_the_first_delivery_is_number_1(run, env):
+    one_gate(env)
+    code, out, err = run()
+    assert code == 0, err
+    assert f"exported 1 event(s) to traces/{TASK}/1" in out and str(env.exchange) not in out + err
+    assert env.delivered() == ["1"]
+    assert sorted(p.name for p in env.bundle.iterdir()) == ["artifacts", "events.jsonl", "manifest.json"]
+    assert [p.name for p in env.exchange.iterdir()] == ["traces"]
+    assert not (env.repo / "output" / "final_outputs").exists()
+
+
+def test_a_delivery_stops_the_next_one_without_replace(run, env):
+    one_gate(env)
     assert run()[0] == 0
+    before = files_of(env.exchange)
     code, _, err = run()
     assert code == 2 and "--replace" in err
+    assert files_of(env.exchange) == before and env.delivered() == ["1"]
 
 
-def test_replace_moves_the_old_bundle_aside(run, env):
-    env.write([env.gate("2026-12-09T10:00:00Z")])
+def test_replace_adds_a_number_and_leaves_the_first_delivery(run, env):
+    one_gate(env)
     assert run()[0] == 0
-    (env.bundle / "marker").write_text("old", encoding="utf-8")
-    code, out, _ = run("--replace")
-    assert code == 0 and "moved the previous bundle" in out
-    assert not (env.bundle / "marker").exists()
-    (moved,) = [p for p in env.bundle.parent.iterdir() if p.name.startswith(f"{TASK}.replaced-")]
-    assert (moved / "marker").read_text(encoding="utf-8") == "old"
-    assert not [p for p in env.bundle.parent.iterdir() if ".partial-" in p.name]
+    first = files_of(env.task_dir / "1")
+    code, out, err = run("--replace")
+    assert code == 0, err
+    assert f"traces/{TASK}/2" in out
+    assert env.delivered() == ["1", "2"] and files_of(env.task_dir / "1") == first
+
+
+def test_numbers_are_compared_as_numbers(run, env):
+    one_gate(env)
+    (env.task_dir / "9").mkdir(parents=True)
+    for number in (10, 11):
+        code, out, err = run("--replace")
+        assert code == 0, err
+        assert f"traces/{TASK}/{number}" in out
+    assert env.delivered() == ["10", "11", "9"]
+
+
+def test_the_highest_number_counts_across_a_gap(run, env):
+    one_gate(env)
+    for number in ("1", "5"):
+        (env.task_dir / number).mkdir(parents=True)
+    code, out, err = run("--replace")
+    assert code == 0, err
+    assert f"traces/{TASK}/6" in out and env.delivered() == ["1", "5", "6"]
+
+
+def test_other_names_are_ignored(run, env):
+    one_gate(env)
+    for name in (".x", "01", "0", "2.replaced"):
+        (env.task_dir / name).mkdir(parents=True)
+    code, out, err = run()
+    assert code == 0, err
+    assert f"traces/{TASK}/1" in out
+
+
+def test_a_file_named_by_a_number_counts(run, env):
+    one_gate(env)
+    env.task_dir.mkdir(parents=True)
+    (env.task_dir / "3").write_text("x", encoding="utf-8")
+    assert run()[0] == 2 and env.delivered() == ["3"]
+    code, out, err = run("--replace")
+    assert code == 0, err
+    assert f"traces/{TASK}/4" in out and (env.task_dir / "3").read_text(encoding="utf-8") == "x"
+
+
+@pytest.mark.parametrize("option", [None, ""])
+def test_the_variable_names_the_exchange_without_the_option(run, env, monkeypatch, option):
+    one_gate(env)
+    monkeypatch.setenv("HARNESS_EXCHANGE_DIR", str(env.exchange))
+    code, _, err = run(exchange=option)
+    assert code == 0, err
+    assert env.delivered() == ["1"]
+
+
+def test_the_option_wins_over_the_variable(run, env, monkeypatch):
+    one_gate(env)
+    other = env.tmp / "other"
+    other.mkdir()
+    monkeypatch.setenv("HARNESS_EXCHANGE_DIR", str(other))
+    code, _, err = run()
+    assert code == 0, err
+    assert env.delivered() == ["1"] and not list(other.iterdir())
+
+
+@pytest.mark.parametrize("dry_run", [(), ("--dry-run",)])
+@pytest.mark.parametrize("option, variable", [
+    (None, None), ("", None), (None, ""), ("gone", None), (None, "gone"), ("a_file", None)])
+def test_without_an_existing_exchange_folder_nothing_is_written(run, env, monkeypatch, option, variable, dry_run):
+    one_gate(env)
+    (env.tmp / "a_file").write_text("x", encoding="utf-8")
+    place = lambda name: name and str(env.tmp / name)
+    if variable is not None:
+        monkeypatch.setenv("HARNESS_EXCHANGE_DIR", place(variable))
+    before = sorted(env.tmp.rglob("*"))
+    code, out, err = run(*dry_run, exchange=place(option))
+    assert (code, out) == (2, "") and "exchange folder" in err
+    assert sorted(env.tmp.rglob("*")) == before
+
+
+def test_a_write_error_is_named_without_a_traceback(run, env, monkeypatch):
+    one_gate(env)
+
+    def refuse(path, data):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(Path, "write_bytes", refuse)
+    code, out, err = run()
+    assert (code, out) == (2, "") and "PermissionError" in err
+    assert "Traceback" not in err and str(env.exchange) not in err
+    (left,) = env.delivered()
+    assert left.startswith(".")
+
+
+@pytest.mark.parametrize("kind", ["folder", "empty_folder", "file"])
+def test_a_number_taken_in_the_meantime_is_not_overwritten(et, run, env, monkeypatch, kind):
+    one_gate(env)
+    env.task_dir.mkdir(parents=True)
+    taken = env.task_dir / "1"
+    if kind == "file":
+        taken.write_text("theirs", encoding="utf-8")
+    else:
+        taken.mkdir()
+    if kind == "folder":
+        (taken / "manifest.json").write_text("theirs", encoding="utf-8")
+    before = sorted(taken.rglob("*"))
+    monkeypatch.setattr(et, "delivery_numbers", lambda exchange, task_id: [])
+    code, _, err = run()
+    assert code == 2 and "FileExistsError" in err
+    assert sorted(taken.rglob("*")) == before
+    if kind == "file":
+        assert taken.read_text(encoding="utf-8") == "theirs"
+
+
+@pytest.mark.parametrize("name, error", [("traces", "NotADirectoryError"), (f"traces/{TASK}", "NotADirectoryError")])
+def test_a_file_where_a_folder_belongs_is_named(run, env, name, error):
+    one_gate(env)
+    path = env.exchange / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("x", encoding="utf-8")
+    code, _, err = run()
+    assert code == 2 and error in err and path.read_text(encoding="utf-8") == "x"
 
 
 def test_bad_ids_exit_2(run, env):
@@ -920,7 +1077,7 @@ def test_relative_repo_root_does_not_flag_relative_paths(et, env, capsys, monkey
     monkeypatch.chdir(orchestrator)
     with pytest.raises(SystemExit) as info:
         et.main(["--topic", TOPIC, "--task-id", TASK, "--repo-root", "../..",
-                 "--projects-root", str(env.projects)])
+                 "--projects-root", str(env.projects), "--exchange", str(env.exchange)])
     err = capsys.readouterr().err
     assert info.value.code == 0, err
     (entry,) = env.manifest()["artifacts"]
@@ -1259,11 +1416,11 @@ def test_a_dry_run_reports_and_writes_nothing(run, env):
     before = files_of(env.tmp)
     code, dry, dry_err = run(*SESSION, "--dry-run")
     assert code == 0, dry_err
-    assert files_of(env.tmp) == before and not (env.repo / "output" / "final_outputs").exists()
+    assert files_of(env.tmp) == before and not list(env.exchange.iterdir())
     code, out, err = run(*SESSION)
     assert code == 0 and err == dry_err
     size = (env.bundle / "events.jsonl").stat().st_size
-    assert dry.splitlines()[0].startswith("dry run: 6 event(s) for output/final_outputs/")
+    assert dry.splitlines()[0].startswith(f"dry run: 6 event(s) for traces/{TASK}/1")
     assert dry.splitlines()[1] == f"events.jsonl: {size} bytes"
     assert dry.splitlines()[2:] == out.splitlines()[1:]
 
@@ -1274,6 +1431,7 @@ def test_a_dry_run_works_next_to_a_bundle(run, env):
     before = files_of(env.tmp)
     code, out, err = run("--dry-run")
     assert code == 0 and "nothing written" in out and "needs --replace" in err
+    assert f"traces/{TASK}/2" in out
     assert files_of(env.tmp) == before
 
 

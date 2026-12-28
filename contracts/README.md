@@ -1,6 +1,8 @@
 # contracts/
 
-Pinned copies of the trace data contract. Since 2026-12-12 the main copy lives in the separate `harness-evals` repo, which reads the export bundles this repo writes.
+Pinned copies of the two data formats shared with the separate `harness-evals` repo, which has held the main copy since 2026-12-12: the trace contract (this repo to harness-evals) and the eval results (harness-evals to this repo). Both pass through the exchange folder; its rules are in `contracts/EXCHANGE.md` in harness-evals.
+
+## Trace contract
 
 | Version | Schema | Fixtures |
 |---|---|---|
@@ -12,3 +14,7 @@ v0.2 adds the steps of a hop (`hop_steps`), orchestrator sessions (`orchestrator
 To change the contract: change it in `harness-evals` first, with a `schema_version` bump, then copy the new schema file and its fixtures here. Do not edit these files in place.
 
 The scripts now write v0.2 (`trace_event.py`, `hop_close.py`, `export_trace.py`). v0.2 has been frozen since 2026-12-17, when the first v0.2 bundle was exported; a change now needs a version bump. v0.1 stays for older traces. A trace file holds events of one version only, and the scripts stop on a file that holds another.
+
+## Eval results
+
+`results.v0.1.schema.json` is the format of `results/eval_results.json` in the exchange folder. It is a draft: no script here reads it yet, and it may change without a new version until one does. Copy it again from harness-evals before building on it. Its fixtures stay in harness-evals.

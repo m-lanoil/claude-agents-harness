@@ -7,6 +7,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 PLACEHOLDER = "<YOUR_PROJECT_ROOT>"
 HARNESS_EVALS = "<YOUR_HARNESS_EVALS_ROOT>"
+EXCHANGE = "<YOUR_HARNESS_EXCHANGE_ROOT>"
 WORKERS = ["architect", "content", "developer", "researcher", "scout"]
 
 MCP_TEMPLATES = [".mcp.template.json", "workers/content/.mcp.template.json", "workers/scout/.mcp.template.json"]
@@ -184,8 +185,9 @@ def test_step_capture_knows_the_commands_that_run_outside_the_lock(event):
 def test_the_orchestrator_shell_writes_only_where_step_capture_looks(event):
     """Except in the uv cache, which is not watched on purpose."""
     options, filesystem = step_capture_options(event), orchestrator_settings()["sandbox"]["filesystem"]
-    assert set(filesystem["allowWrite"]) == {PLACEHOLDER, HARNESS_EVALS, "~/.cache/uv"}
-    assert {PLACEHOLDER, HARNESS_EVALS} <= set(options["--root"])
+    assert set(filesystem["allowWrite"]) == {PLACEHOLDER, HARNESS_EVALS, EXCHANGE, "~/.cache/uv"}
+    assert {PLACEHOLDER, HARNESS_EVALS, EXCHANGE} <= set(options["--root"])
+    assert orchestrator_settings()["env"] == {"HARNESS_EXCHANGE_DIR": EXCHANGE}
     assert {*options["--shared"], f"{PLACEHOLDER}/logs/steps"} <= set(filesystem["denyWrite"])
 
 
