@@ -63,7 +63,7 @@ class Env:
         self.tmp_path = tmp_path
         self.worker_dir = tmp_path / "workers" / "developer"
         self.worker_dir.mkdir(parents=True)
-        self.log_path = tmp_path / "worker_updates.md"
+        self.log_path = tmp_path / "coordinator_runs.md"
         self.deliverable = tmp_path / "deliverable.md"
         self.deliverable.write_text("# Summary\nbody\n", encoding="utf-8")
         self.responses: list[tuple] = []  # (session_id or None, text)
@@ -127,7 +127,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator, "build_validator_options", lambda: {"validator": True})
     monkeypatch.setattr(orchestrator, "input", fake_input, raising=False)
     monkeypatch.setattr(orchestrator, "WORKER_DIRS", {"developer": e.worker_dir})
-    monkeypatch.setattr(orchestrator, "_WORKER_UPDATES_LOG", e.log_path)
+    monkeypatch.setattr(orchestrator, "_RUN_LOG", e.log_path)
     return e
 
 

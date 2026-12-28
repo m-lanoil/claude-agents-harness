@@ -142,7 +142,7 @@ its hops; a rerun gets a new stamp and never overwrites an earlier file (if a na
 taken, `_2`, `_3`, ... is appended). `<topic>` comes from `--output` as above, and this applies
 to a `--output` under `intermediate_outputs/<topic>/` too. If a record cannot be written
 (for example an `OSError`), the coordinator prints a `[brief record] WARNING`, adds a line to
-`logs/worker_updates.md`, and continues the hop; the next successful write of that hop's
+`logs/coordinator_runs.md`, and continues the hop; the next successful write of that hop's
 record includes the entry that failed.
 
 **Result entries.** After each worker invocation returns (routing, acceptance correction,
@@ -177,7 +177,7 @@ parts:
 
   Collecting signals never fails a hop. An error while reading a message is caught and listed under
   "Signal-collection errors" in the entry. A result entry that cannot be written is handled like a
-  prompt entry: a warning, a `worker_updates.md` line, and the hop continues. Source of the signals:
+  prompt entry: a warning, a `coordinator_runs.md` line, and the hop continues. Source of the signals:
   `output/intermediate_outputs/coordinator-dev/sdk_usage_compaction_report.md`.
 
 Final deliverables should be directed to `output/final_outputs/<topic>/` via `--output`. These

@@ -61,7 +61,7 @@ class Env:
         self.worker_dir.mkdir()
         self.fetcher_dir = tmp_path / "fetcher"
         self.fetcher_dir.mkdir()
-        self.log_path = tmp_path / "worker_updates.md"
+        self.log_path = tmp_path / "coordinator_runs.md"
         self.deliverable = tmp_path / "deliverable.md"
         self.deliverable.write_text("# Summary\nbody\n", encoding="utf-8")
         self.responses: list[tuple] = []  # (session_id or None, text)
@@ -114,7 +114,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator, "input", fake_input, raising=False)
     monkeypatch.setattr(orchestrator, "WORKER_DIRS", {"developer": e.worker_dir})
     monkeypatch.setattr(orchestrator, "_DOCS_FETCHER_DIR", e.fetcher_dir)
-    monkeypatch.setattr(orchestrator, "_WORKER_UPDATES_LOG", e.log_path)
+    monkeypatch.setattr(orchestrator, "_RUN_LOG", e.log_path)
     return e
 
 

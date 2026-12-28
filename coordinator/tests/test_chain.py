@@ -65,7 +65,7 @@ class Env:
             d = self.workers_root / name
             d.mkdir(parents=True)
             self.dirs[name] = d
-        self.log_path = tmp_path / "worker_updates.md"
+        self.log_path = tmp_path / "coordinator_runs.md"
         self.final = tmp_path / "output" / "final_outputs" / "topic_x" / "report.md"
         self.intermediate_dir = tmp_path / "output" / "intermediate_outputs" / "topic_x"
         # Scripted behaviour. Worker spec: (session_id or None, kind); kind is
@@ -138,7 +138,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator, "build_validator_options", lambda: {"validator": True})
     monkeypatch.setattr(orchestrator, "input", fake_input, raising=False)
     monkeypatch.setattr(orchestrator, "WORKER_DIRS", dict(e.dirs))
-    monkeypatch.setattr(orchestrator, "_WORKER_UPDATES_LOG", e.log_path)
+    monkeypatch.setattr(orchestrator, "_RUN_LOG", e.log_path)
     return e
 
 

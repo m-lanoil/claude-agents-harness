@@ -118,30 +118,15 @@ def test_scan_lists_files_sorted_per_worker_in_kb_dirs_order(stale_mod):
     assert [age for _, _, _, age, _ in result] == [50, 40, 35]
 
 
-# ensure_header
+# write_snapshot
 
-def test_ensure_header_creates_the_log_when_missing(stale_mod):
-    stale_mod.ns["ensure_header"]()
-    assert stale_mod.log_path.read_text() == "# KB Staleness Log\n"
-
-
-def test_ensure_header_leaves_an_existing_log_alone(stale_mod):
-    stale_mod.log_path.write_text("# KB Staleness Log\n\n## 2026-11-01\nold entry\n")
-    stale_mod.ns["ensure_header"]()
-    assert stale_mod.log_path.read_text() == "# KB Staleness Log\n\n## 2026-11-01\nold entry\n"
+def test_write_snapshot_clean_case(stale_mod):
+    stale_mod.ns["write_snapshot"]([])
+    assert stale_mod.log_path.read_text() == f"# KB Staleness Log\n\n## 2026-11-14\n\n{CLEAN_LINE}\n"
 
 
-# append_entry
-
-def test_append_entry_clean_case(stale_mod):
-    stale_mod.ns["ensure_header"]()
-    stale_mod.ns["append_entry"]([])
-    assert stale_mod.log_path.read_text() == f"# KB Staleness Log\n\n## 2026-11-14\n\n{CLEAN_LINE}\n\n"
-
-
-def test_append_entry_stale_case_writes_a_table_row_per_file(stale_mod):
-    stale_mod.ns["ensure_header"]()
-    stale_mod.ns["append_entry"]([
+def test_write_snapshot_stale_case_writes_a_table_row_per_file(stale_mod):
+    stale_mod.ns["write_snapshot"]([
         ("developer", "kb_a.md", date(2026, 10, 1), 44, []),
         ("servers", "kb_b.md", date(2026, 9, 1), 74, []),
     ])
@@ -156,13 +141,26 @@ def test_append_entry_stale_case_writes_a_table_row_per_file(stale_mod):
     assert CLEAN_LINE not in text
 
 
-def test_append_entry_appends_and_keeps_earlier_entries(stale_mod):
-    stale_mod.ns["ensure_header"]()
-    stale_mod.ns["append_entry"]([])
-    stale_mod.ns["append_entry"]([("developer", "kb_a.md", date(2026, 10, 1), 44, [])])
+def test_write_snapshot_replaces_the_earlier_log_and_leaves_no_other_file(stale_mod):
+    stale_mod.log_path.write_text("# KB Staleness Log\n\n## 2026-11-01\nold entry\n")
+    stale_mod.ns["write_snapshot"]([("developer", "kb_a.md", date(2026, 10, 1), 44, [])])
     text = stale_mod.log_path.read_text()
-    assert text.count("## 2026-11-14") == 2
-    assert text.index(CLEAN_LINE) < text.index("| developer | `kb_a.md`")
+    assert "old entry" not in text and text.count("## ") == 1
+    assert "| developer | `kb_a.md`" in text
+    assert list(stale_mod.log_path.parent.iterdir()) == [stale_mod.log_path]
+
+
+def test_a_failed_write_keeps_the_earlier_log(stale_mod, monkeypatch):
+    stale_mod.ns["write_snapshot"]([])
+    before = stale_mod.log_path.read_text()
+
+    def fail(self, target):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(type(stale_mod.log_path), "replace", fail)
+    with pytest.raises(OSError):
+        stale_mod.ns["write_snapshot"]([("developer", "kb_a.md", date(2026, 10, 1), 44, [])])
+    assert stale_mod.log_path.read_text() == before
 
 
 # main
@@ -188,12 +186,12 @@ def test_main_clean_run_logs_prints_and_does_not_notify(stale_mod, capsys):
     assert stale_mod.notified == []
 
 
-def test_main_run_twice_keeps_one_header_and_two_entries(stale_mod):
+def test_main_run_twice_keeps_one_header_and_one_entry(stale_mod):
     stale_mod.ns["main"]()
     stale_mod.ns["main"]()
     text = stale_mod.log_path.read_text()
     assert text.count("# KB Staleness Log") == 1
-    assert text.count("## 2026-11-14") == 2
+    assert text.count("## 2026-11-14") == 1
 
 
 # refreshed: sections

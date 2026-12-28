@@ -87,13 +87,9 @@ def scan():
     return stale
 
 
-def ensure_header():
-    if not KB_LOG.exists():
-        KB_LOG.write_text("# KB Staleness Log\n")
-
-
-def append_entry(stale):
-    lines = [f"\n## {TODAY}\n"]
+def write_snapshot(stale):
+    """Replace the log with this run's result. An earlier log stays whole if the write fails."""
+    lines = ["# KB Staleness Log", "", f"## {TODAY}", ""]
     if stale:
         lines += [
             f"| Worker | File | Fetched | Age (days) | Sections refreshed <={STALE_DAYS} days |",
@@ -103,9 +99,9 @@ def append_entry(stale):
             lines.append(f"| {worker} | `{filename}` | {fetched} | {age} | {sections_cell(sections)} |")
     else:
         lines.append("Clean run: All kb files current — no stale entries.")
-    lines.append("")
-    with KB_LOG.open("a") as f:
-        f.write("\n".join(lines) + "\n")
+    temporary = KB_LOG.with_suffix(".tmp")
+    temporary.write_text("\n".join(lines) + "\n")
+    temporary.replace(KB_LOG)
 
 
 def notify(stale):
@@ -126,8 +122,7 @@ def notify(stale):
 
 def main():
     stale = scan()
-    ensure_header()
-    append_entry(stale)
+    write_snapshot(stale)
 
     if stale:
         print(f"STALE: {len(stale)} kb file(s) flagged. Written to {KB_LOG.name}")

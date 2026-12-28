@@ -38,4 +38,4 @@
 
 ---
 
-Full change history: [logs/docs_fetcher.md](logs/docs_fetcher.md) · [logs/system_monitor.md](logs/system_monitor.md) · [logs/web_search.md](logs/web_search.md) · [logs/doc_render.md](logs/doc_render.md) · [logs/worker_updates.md](logs/worker_updates.md)
+Full change history: [logs/docs_fetcher.md](logs/docs_fetcher.md) · [logs/system_monitor.md](logs/system_monitor.md) · [logs/web_search.md](logs/web_search.md) · [logs/doc_render.md](logs/doc_render.md) · [logs/worker_updates.md](logs/worker_updates.md) · [logs/coordinator_runs.md](logs/coordinator_runs.md)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wait for a coordinator run to end, then print its new rows of logs/worker_updates.md.
+"""Wait for a coordinator run to end, then print its new rows of logs/coordinator_runs.md.
 
   python3 <repo>/scripts/wait_for_run.py [--limit <minutes>] [--interval <seconds>]
 Standard library only. Writes no file. It may be started before the run.
@@ -105,7 +105,7 @@ def main(argv=None):
     if not (args.limit >= 0 and args.interval > 0):
         parser.error("--limit must be 0 or more, --interval more than 0")
     try:
-        code = wait(Path(args.repo_root) / "logs" / "worker_updates.md", args.limit * 60, args.interval)
+        code = wait(Path(args.repo_root) / "logs" / "coordinator_runs.md", args.limit * 60, args.interval)
     except CannotList as exc:
         say(f"Processes cannot be listed: {exc}. Whether the run has ended is not known.")
         code = 3

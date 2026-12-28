@@ -26,7 +26,7 @@ from .worker_registry import WORKER_DIRS, build_options, build_validator_options
 from .acceptance import parse_worker_result, acceptance_check
 
 _REPO_ROOT = Path(__file__).parent.parent
-_WORKER_UPDATES_LOG = _REPO_ROOT / "logs" / "worker_updates.md"
+_RUN_LOG = _REPO_ROOT / "logs" / "coordinator_runs.md"
 _DOCS_FETCHER_DIR = _REPO_ROOT / "servers" / "docs_fetcher"
 _REGISTRY_FILES = {
     "libraries": "libraries.json",
@@ -764,7 +764,7 @@ class _BriefRecord:
                 f"The {what} was NOT recorded; the hop continues."
             )
             try:
-                _append_worker_updates_log(
+                _append_run_log(
                     self._worker, f"brief record write failed ({target.name}, {what}): {exc}"
                 )
             except OSError as log_exc:
@@ -1048,7 +1048,7 @@ async def _run_hop_handling_blocks(
                 "Manual fallback: continue in manual mode (workers/orchestrator/MODE_SELECTION_PROTOCOL.md) "
                 "from the hop files in output/intermediate_outputs/."
             )
-            _append_worker_updates_log(
+            _append_run_log(
                 routing.worker, f"blocked: cap of {_MAX_BLOCK_RESUMES} resume cycles exceeded, aborted"
             )
             return None
@@ -1058,12 +1058,12 @@ async def _run_hop_handling_blocks(
                 "Manual fallback: continue in manual mode (workers/orchestrator/MODE_SELECTION_PROTOCOL.md) "
                 "from the hop files in output/intermediate_outputs/."
             )
-            _append_worker_updates_log(routing.worker, "blocked: no session id to resume, aborted")
+            _append_run_log(routing.worker, "blocked: no session id to resume, aborted")
             return None
         answers = _collect_block_answers(result)
         if answers is None:
             print("Task aborted by user.")
-            _append_worker_updates_log(routing.worker, "blocked: user aborted at blocked-source prompt")
+            _append_run_log(routing.worker, "blocked: user aborted at blocked-source prompt")
             return None
         resume_prompt = _build_resume_prompt(_apply_block_answers(routing.worker, answers))
         budget.used += 1
@@ -1108,9 +1108,9 @@ def _present_for_approval(full_prompt: str, label: str = "ROUTING PROMPT") -> st
 # Logging
 # ---------------------------------------------------------------------------
 
-def _append_worker_updates_log(worker: str, note: str) -> None:
+def _append_run_log(worker: str, note: str) -> None:
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    with _WORKER_UPDATES_LOG.open("a", encoding="utf-8") as f:
+    with _RUN_LOG.open("a", encoding="utf-8") as f:
         f.write(f"| {ts} | `coordinator → {worker}` | {note} |\n")
 
 
@@ -1147,7 +1147,7 @@ async def _invoke_validator(routing: RoutingPrompt, result: WorkerResult) -> Val
     if error_detail:
         # An SDK error result fails the validation whatever its text says.
         print(f"\n[Validator] {error_detail}. Treating as fail.")
-        _append_worker_updates_log(routing.worker, f"validator_fail: {error_detail}")
+        _append_run_log(routing.worker, f"validator_fail: {error_detail}")
         return ValidatorResult(
             verdict="fail",
             issues=[{
@@ -1175,7 +1175,7 @@ async def _invoke_validator(routing: RoutingPrompt, result: WorkerResult) -> Val
 
     # Parse error — no valid JSON block
     print("\n[Validator] Parse error — no valid JSON block in Validator output. Treating as fail.")
-    _append_worker_updates_log(
+    _append_run_log(
         routing.worker,
         "validator_fail: parse error — no valid JSON block in Validator output",
     )
@@ -1253,7 +1253,7 @@ async def _handle_validator_result(
         print(f"\n[Validator] Advisory: {len(minor)} minor issue(s). Core task appears addressed.")
         choice = input("Continue despite minor issues? (yes / abort): ").strip().lower()
         if choice != "yes":
-            _append_worker_updates_log(
+            _append_run_log(
                 routing.worker,
                 "validator_fail: minor issues only, user aborted",
             )
@@ -1263,7 +1263,7 @@ async def _handle_validator_result(
     # Hard gate: critical issues present
     if not retry_available:
         print("\n[Validator] Retry budget exhausted. Escalating to user.")
-        _append_worker_updates_log(
+        _append_run_log(
             routing.worker,
             f"validator_fail: critical issues, retry budget exhausted: "
             f"{[i.get('description', '') for i in critical]}",
@@ -1292,7 +1292,7 @@ async def _handle_validator_result(
     correction_approved = _present_for_approval(correction_prompt, label="SEMANTIC CORRECTION PROMPT")
     if not correction_approved:
         print("Escalating to user — task not closed.")
-        _append_worker_updates_log(routing.worker, "validator_fail: user aborted semantic correction")
+        _append_run_log(routing.worker, "validator_fail: user aborted semantic correction")
         return False
 
     # Resume original worker session for correction (grounded: kb_claude_agent_sdk.md, §Sessions)
@@ -1307,13 +1307,13 @@ async def _handle_validator_result(
             "Manual fallback: continue in manual mode (workers/orchestrator/MODE_SELECTION_PROTOCOL.md) "
             "from the hop files in output/intermediate_outputs/."
         )
-        _append_worker_updates_log(
+        _append_run_log(
             routing.worker, "validator_fail: correction retry ended blocked on a failed fetch"
         )
         return False
     if not retry_check.passed:
         print(f"\n[Validator] Correction retry acceptance failed: {retry_check.correction_brief}")
-        _append_worker_updates_log(
+        _append_run_log(
             routing.worker,
             f"validator_fail: correction retry acceptance failed: {retry_check.correction_brief}",
         )
@@ -1324,7 +1324,7 @@ async def _handle_validator_result(
     print(f"\n[Validator] Retry result: {retry_validator.summary}")
     if retry_validator.verdict.strip().lower() != "pass":
         print("\n[Validator] Retry also failed. Escalating to user.")
-        _append_worker_updates_log(
+        _append_run_log(
             routing.worker,
             f"validator_fail: retry also failed — {retry_validator.summary}",
         )
@@ -1445,7 +1445,7 @@ async def _execute_chain(
             retry = input("Retry this hop with a correction brief? (yes / abort): ").strip().lower()
             if retry != "yes":
                 print("Escalating to user — task not closed.")
-                _append_worker_updates_log(worker_name, f"Acceptance failed, user escalated: {check.correction_brief}")
+                _append_run_log(worker_name, f"Acceptance failed, user escalated: {check.correction_brief}")
                 return False
 
             # One correction retry with session resumption (Q5: enabled)
@@ -1466,7 +1466,7 @@ async def _execute_chain(
             if not check.passed:
                 print(f"\nRetry also failed: {check.correction_brief}")
                 print("Escalating to user — task not closed.")
-                _append_worker_updates_log(worker_name, f"Retry failed: {check.correction_brief}")
+                _append_run_log(worker_name, f"Retry failed: {check.correction_brief}")
                 return False
 
         # Semantic validation — runs only when acceptance passes (structural gate first)
@@ -1476,7 +1476,7 @@ async def _execute_chain(
             brief_record=brief_record,
         )
         if not proceed:
-            _append_worker_updates_log(
+            _append_run_log(
                 worker_name,
                 f"validator_fail: Hop {hop_idx + 1}/{total_hops} not closed by Validator",
             )
@@ -1488,7 +1488,7 @@ async def _execute_chain(
             input("Acknowledge gaps and press Enter to continue: ")
 
         print(f"\nHop {hop_idx + 1}/{total_hops} passed.")
-        _append_worker_updates_log(
+        _append_run_log(
             worker_name,
             f"Hop {hop_idx + 1}/{total_hops} accepted. Output: {hop_output}. Gaps: {result.gaps}",
         )
@@ -1640,4 +1640,4 @@ async def run(
     if success:
         print("\n=== Task complete ===")
     else:
-        _append_worker_updates_log(" → ".join(hop_workers), "Task not closed (failed or aborted)")
+        _append_run_log(" → ".join(hop_workers), "Task not closed (failed or aborted)")
