@@ -7,6 +7,9 @@ from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
 _REPO_ROOT = Path(__file__).parent.parent
 _SERVERS = _REPO_ROOT / "servers"
 
+# Read by servers/docs_fetcher/server.py: the most distinct URLs one session may fetch.
+_FETCH_CAP_VARIABLE = "DOCS_FETCHER_MAX_URLS"
+
 WORKER_DIRS: dict[str, Path] = {
     "developer": _REPO_ROOT / "workers" / "developer",
     "architect": _REPO_ROOT / "workers" / "architect",
@@ -107,7 +110,9 @@ def build_validator_options() -> ClaudeAgentOptions:
     )
 
 
-def build_options(worker_name: str, resume: Optional[str] = None) -> ClaudeAgentOptions:
+def build_options(
+    worker_name: str, resume: Optional[str] = None, max_urls: Optional[int] = None
+) -> ClaudeAgentOptions:
     """Build ClaudeAgentOptions for a worker.
 
     cwd is set to the worker's directory so the SDK subprocess loads the worker's
@@ -118,6 +123,9 @@ def build_options(worker_name: str, resume: Optional[str] = None) -> ClaudeAgent
     Context-use signals: a fresh PreCompactCounter is registered as the PreCompact
     hook callback (it counts, never decides; find it with precompact_counter), and
     include_hook_events=True puts hook lifecycle events in the message stream.
+    max_urls: the brief's fetch budget. When given, it is put in the worker's
+    environment, where the docs_fetcher server reads its cap. The server counts per
+    session process, so a resumed session starts counting again.
     """
     worker_dir = WORKER_DIRS[worker_name]
     mcp = {name: _ALL_MCP[name] for name in _WORKER_MCP_NAMES[worker_name]}
@@ -126,6 +134,7 @@ def build_options(worker_name: str, resume: Optional[str] = None) -> ClaudeAgent
         mcp_servers=mcp,
         permission_mode="acceptEdits",
         cwd=str(worker_dir.resolve()),
+        env={} if max_urls is None else {_FETCH_CAP_VARIABLE: str(max_urls)},
         resume=resume,
         settings=json.dumps({
             "claudeMdExcludes": [str((_REPO_ROOT / "CLAUDE.md").resolve())],

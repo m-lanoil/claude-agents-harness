@@ -520,3 +520,9 @@ def test_cli_run_is_awaited_to_completion(main_env, monkeypatch):
     assert finished == ["t"]
 
 
+
+
+def test_build_options_puts_the_fetch_cap_in_the_environment():
+    assert build_options("researcher").env == {}
+    assert build_options("researcher", max_urls=4).env == {"DOCS_FETCHER_MAX_URLS": "4"}
+    assert build_options("researcher", max_urls=0).env == {"DOCS_FETCHER_MAX_URLS": "0"}

@@ -164,7 +164,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator, "query", fake_query)
     monkeypatch.setattr(
         orchestrator, "build_options",
-        lambda worker, resume=None: {"worker": worker, "resume": resume},
+        lambda worker, resume=None, max_urls=None: {
+            "worker": worker, "resume": resume, "max_urls": max_urls},
     )
     monkeypatch.setattr(orchestrator, "build_validator_options", lambda: {"validator": True})
     monkeypatch.setattr(orchestrator, "input", fake_input, raising=False)

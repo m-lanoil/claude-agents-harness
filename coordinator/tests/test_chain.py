@@ -10,6 +10,7 @@ intermediate paths land in tmp_path/output.
 Run from the repo root:
     uv run --with claude-agent-sdk --with pytest python -m pytest coordinator/tests
 """
+import ast
 import asyncio
 import json
 import re
@@ -133,7 +134,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator, "query", fake_query)
     monkeypatch.setattr(
         orchestrator, "build_options",
-        lambda worker, resume=None: {"worker": worker, "resume": resume},
+        lambda worker, resume=None, max_urls=None: {
+            "worker": worker, "resume": resume, "max_urls": max_urls},
     )
     monkeypatch.setattr(orchestrator, "build_validator_options", lambda: {"validator": True})
     monkeypatch.setattr(orchestrator, "input", fake_input, raising=False)
@@ -467,7 +469,7 @@ def test_missing_init_message_leaves_session_id_none(env):
 def test_invoke_worker_passes_resume_session_to_build_options(env):
     env.worker_script = [("d1", "complete")]
     asyncio.run(orchestrator._invoke_worker("developer", "some prompt\nExpected output: " + str(env.final), "prev"))
-    assert env.calls[0]["options"] == {"worker": "developer", "resume": "prev"}
+    assert env.calls[0]["options"] == {"worker": "developer", "resume": "prev", "max_urls": None}
 
 
 # ---------------------------------------------------------------------------
@@ -609,3 +611,42 @@ def test_run_empty_chain_is_not_reported_as_complete(env, capsys):
     _run(env, workers=",", output=str(env.final), sections="")
     assert env.calls == []
     assert "=== Task complete ===" not in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# Fetch cap: the budget line of the approved prompt reaches every worker session
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("line, expected", [
+    ("Suggested fetch budget: 4 sources.", 4),
+    ("Suggested fetch budget: 0 sources.", 0),
+    ("- **Suggested fetch budget:** 2 sources", 2),
+    ("The hop had a suggested fetch budget: 7", None),
+    ("Fetch budget: 7", None),
+    ("Suggested fetch budget: none", None),
+])
+def test_fetch_budget_is_read_from_its_own_line(line, expected):
+    assert orchestrator._fetch_budget(f"Task\n{line}\nmore") == expected
+
+
+def test_fetch_budget_pattern_is_the_one_hop_close_records():
+    tree = ast.parse((orchestrator._REPO_ROOT / "scripts" / "hop_close.py").read_text(encoding="utf-8"))
+    values = {node.targets[0].id: node.value for node in tree.body
+              if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)}
+    assert ast.literal_eval(values["SUGGESTED_BUDGET"]) == orchestrator._SUGGESTED_BUDGET
+
+
+def test_every_hop_and_retry_gets_the_cap(env):
+    env.worker_script = [("a1", "complete"), ("d1", "noop"), ("d2", "complete")]
+    env.validator_script = [PASS, PASS]
+    env.inputs = ["yes", "yes", "yes", "yes"]
+    assert _chain(env, task="Do it.\nSuggested fetch budget: 3 sources.") is True
+    assert [c["options"]["max_urls"] for c in env.worker_calls()] == [3, 3, 3]
+
+
+def test_an_edited_prompt_sets_the_cap(env):
+    env.worker_script = [("d1", "complete")]
+    env.validator_script = [PASS]
+    env.inputs = ["edit", "Suggested fetch budget: 9 sources.", f"Expected output: {env.final}", "---END---"]
+    assert _chain(env, workers=("developer",), task="Suggested fetch budget: 3 sources.") is True
+    assert env.worker_calls()[0]["options"]["max_urls"] == 9
