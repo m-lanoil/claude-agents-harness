@@ -61,6 +61,8 @@ MADE_BY_SCRIPTS = {
     "MARKDOWN_LENGTH_ALERTS.md": "check_markdown_length.py",
     "SERVER_FRESHNESS_ALERTS.md": "check_server_freshness.py",
     "compactions.jsonl": "context_size.py",
+    "TRACK_RECORD_BUILT.md": "build_track_record.py",
+    "CAUGHT_CLAIMS_BUILT.md": "build_track_record.py",
     "steps": "capture_steps.py",
 }
 EXAMPLE_DATE = "YYYY-MM-DD"

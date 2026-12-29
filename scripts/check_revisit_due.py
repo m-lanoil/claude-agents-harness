@@ -4,8 +4,13 @@
 Usage: python3 scripts/check_revisit_due.py [--repo-root <dir>]
 Standard library only. Runs from any working directory.
 Exit codes: 0 nothing due, 1 a revisit or an eval review is due, 2 bad invocation, or
-logs/TRACK_RECORD.md is missing or holds something that could not be read. With 2, stderr names
-the line numbers and the problems, never the cell text, and nothing is said about what is due.
+logs/TRACK_RECORD.md is missing, or it or logs/TRACK_RECORD_BUILT.md holds something that could not
+be read. With 2, stderr names the file, the line numbers and the problems, never the cell text, and
+nothing is said about what is due.
+
+logs/TRACK_RECORD_BUILT.md, which build_track_record.py writes, is read after logs/TRACK_RECORD.md,
+if it is there: its rows continue the count. The "Last revisit" and "Last eval review" lines are
+read from logs/TRACK_RECORD.md only.
 
 Revisit: due 20 entries after the count in the line "Last revisit: <date>, at <n> entries", or
 after 0 without that line. An entry is a table row whose first cell is a YYYY-MM-DD date.
@@ -19,6 +24,12 @@ Eval review: due for a main worker at 5 scored evals and at every 5 more. The ma
 first word of the Worker chain cell; "none" and "orchestrator" are one group. An eval is scored if
 its Eval result cell starts with "preferred:". Reviews held are optional lines
 "Last eval review: <worker>, <date>, at <n> evals"; the latest one per worker counts.
+
+Listed for a person, without a change of the exit code:
+- each task whose live trace holds a v0.3 outcome and that has no built row;
+- the main workers for which none of the 3 latest entries, over both logs, has an Eval result other
+  than one starting with "n/a": an eligible task of theirs is offered a baseline eval
+  (docs/protocols/BASELINE_EVAL_PROTOCOL.md).
 
 Compactions in logs/compactions.jsonl dated on or after the last revisit are listed for a person to
 judge. They never change the exit code.
@@ -34,6 +45,10 @@ from trace_event import LINE_END, SEPARATOR_CELL, split_row
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOG_PATH = Path("logs") / "TRACK_RECORD.md"
+BUILT_PATH = Path("logs") / "TRACK_RECORD_BUILT.md"
+TRACES_PATH = Path("output") / "intermediate_outputs"
+TRACE_PREFIX = "trace_live_"
+TRACE_VERSION = "0.3"
 COMPACTIONS_PATH = Path("logs") / "compactions.jsonl"
 
 REVISIT_EVERY = 20
@@ -42,11 +57,15 @@ SUBAGENT_DUE = 3
 # Rows written before the last three columns were added to the end of the table.
 OLD_ROW_CELLS = 16
 PROBLEMS_SHOWN = 5
+OFFER_AFTER = 3
+NO_EVAL = "n/a"
+NOT_EXPORTED = "not exported, or exchange or the build has not run since"
 
 DATE_COLUMN, CHAIN_COLUMN, EVAL_COLUMN = "Date", "Worker chain", "Eval result"
 WORKERS = ("developer", "architect", "content", "researcher", "scout")
 ORCHESTRATOR = "orchestrator"
 GROUPS = (*WORKERS, ORCHESTRATOR)
+TASK_COLUMN = "Task ID"
 SCORED = "preferred:"
 NOT_SCORED = ("n/a", "declined")
 
@@ -63,6 +82,8 @@ REVIEW_LIKE = re.compile(r"[\s>*_#-]*last\s+eval\s+review\b.*", re.IGNORECASE)
 REVIEW_LINE = re.compile(rf"Last eval review: ({'|'.join(GROUPS)}), ({DATE}), at ({COUNT}) evals")
 # A row that starts like an entry, whether or not the rest of it can be read.
 ENTRY_LIKE = re.compile(rf"\s*\|\s*{DATE}\s*(\|.*)?")
+# A line of the built file's "Not built" list.
+NOT_BUILT_LINE = re.compile(r"- (.+?), delivery [0-9]+: (.*)")
 
 
 def is_date(text):
@@ -87,7 +108,10 @@ class Log:
         self.entries = 0
         self.scored = {}     # main worker -> scored evals
         self.with_subagents = []  # position among the entries, from 1, of each entry that counts
-        self.near_misses = []     # (position among the entries, line number)
+        self.near_misses = []     # (position among the entries, its line, as named in the note)
+        self.results = []         # (main worker, Eval result) of each readable entry, in order
+        self.built_ids = set()    # the task IDs of the built rows
+        self.not_built = {}       # task ID -> reason, from the built file
         self.revisit = None  # (date, entries at that time)
         self.revisit_line = None
         self.reviews = {}    # main worker -> (date, scored evals at that time)
@@ -128,10 +152,12 @@ def read_review(log, number, line):
         log.reviews[worker] = (date, count)
 
 
-def read_entry(log, number, cells, header):
+def read_entry(log, number, cells, header, counts, file=None):
+    """counts: the numbers of cells a row may have. file: named in notes, None for the typed log."""
     log.entries += 1
-    if len(cells) not in (OLD_ROW_CELLS, len(header)):
-        log.problem(number, f"the row has {len(cells)} cells; expected {OLD_ROW_CELLS} or {len(header)}")
+    place = f"line {number}" if file is None else f"{file.as_posix()} line {number}"
+    if len(cells) not in counts:
+        log.problem(number, f"the row has {len(cells)} cells; expected {' or '.join(map(str, counts))}")
         return
     chain_at, eval_at = header.index(CHAIN_COLUMN), header.index(EVAL_COLUMN)
     if max(chain_at, eval_at) >= len(cells):
@@ -146,12 +172,13 @@ def read_entry(log, number, cells, header):
     if WITH_SUBAGENTS.search(chain):
         log.with_subagents.append(log.entries)
     elif SUBAGENT_MENTION.search(WITHOUT_SUBAGENTS.sub("", chain)):
-        log.near_misses.append((log.entries, number))
+        log.near_misses.append((log.entries, place))
     result = cells[eval_at]
+    log.results.append((worker, result))
     if result.startswith(SCORED):
         log.scored[worker] = log.scored.get(worker, 0) + 1
     elif not result.startswith(NOT_SCORED):
-        log.notes.append(f"line {number}: '{EVAL_COLUMN}' is in no known form, not counted as scored")
+        log.notes.append(f"{place}: '{EVAL_COLUMN}' is in no known form, not counted as scored")
 
 
 def read_log(text):
@@ -179,16 +206,76 @@ def read_log(text):
         else:
             cells = split_row(line)
             if cells and re.fullmatch(DATE, cells[0]):
-                read_entry(log, number, cells, header)
+                read_entry(log, number, cells, header, (OLD_ROW_CELLS, len(header)))
+            elif cells is None and (in_table or ENTRY_LIKE.fullmatch(line)):
+                log.problem(number, "not a readable table row")
+            elif in_table and not all(re.fullmatch(SEPARATOR_CELL, cell) for cell in cells):
+                log.problem(number, "the row's first cell is not a YYYY-MM-DD date")
+    return log
+
+
+def read_built(log, text):
+    """Add the built file's rows and its "Not built" list to what was read from the typed log."""
+    lines = LINE_END.split(text)
+    header_at, header = find_header(lines)
+    if header is None:
+        log.problem(None, f"no header row starting with '| {DATE_COLUMN} |'")
+        return
+    missing = [name for name in (TASK_COLUMN, CHAIN_COLUMN, EVAL_COLUMN) if name not in header]
+    if missing:
+        log.problem(header_at + 1, f"the header row has no column {' or '.join(missing)}")
+        return
+
+    task_at = header.index(TASK_COLUMN)
+    in_table = False
+    for index, line in enumerate(lines):
+        number = index + 1
+        if index == header_at:
+            in_table = True
+        elif not line.strip():
+            in_table = False
+        elif not in_table and NOT_BUILT_LINE.fullmatch(line):
+            task_id, reason = NOT_BUILT_LINE.fullmatch(line).groups()
+            log.not_built[task_id] = reason
+        else:
+            cells = split_row(line)
+            if cells and re.fullmatch(DATE, cells[0]):
+                read_entry(log, number, cells, header, (len(header),), BUILT_PATH)
+                if len(cells) == len(header):
+                    log.built_ids.add(cells[task_at])
             elif cells is None and (in_table or ENTRY_LIKE.fullmatch(line)):
                 log.problem(number, "not a readable table row")
             elif in_table and not all(re.fullmatch(SEPARATOR_CELL, cell) for cell in cells):
                 log.problem(number, "the row's first cell is not a YYYY-MM-DD date")
 
-    if log.revisit is not None and log.revisit[1] > log.entries:
-        log.problem(log.revisit_line, f'the "Last revisit" line counts {log.revisit[1]} entries, '
-                                      f"but the log holds {log.entries}")
-    return log
+
+def read_logs(root):
+    """The Log of both files, and whether there is a built file. Stops if nothing may be said."""
+    try:
+        text = (root / LOG_PATH).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        stop([(None, f"missing or unreadable ({type(exc).__name__})")])
+    log = read_log(text)
+    typed_problems, log.problems = log.problems, []
+
+    built = True
+    try:
+        read_built(log, (root / BUILT_PATH).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        built = False
+    except (OSError, UnicodeDecodeError) as exc:
+        log.problem(None, f"unreadable ({type(exc).__name__})")
+
+    # The line may count built rows, so it is checked once both files are read.
+    if not log.problems and log.revisit is not None and log.revisit[1] > log.entries:
+        holds = "logs hold" if built else "log holds"
+        typed_problems.append((log.revisit_line, f'the "Last revisit" line counts {log.revisit[1]} entries, '
+                                                 f"but the {holds} {log.entries}"))
+    if typed_problems:
+        stop(typed_problems)
+    if log.problems:
+        stop(log.problems, BUILT_PATH)
+    return log, built
 
 
 # ---------------------------------------------------------------------------
@@ -212,8 +299,8 @@ def check_revisit(log):
         lines.append(f"revisit due: {used} entries with subagents since the last revisit, due at {SUBAGENT_DUE}")
     else:
         lines.append(f"subagent entries since the last revisit: {used} of {SUBAGENT_DUE}")
-    lines += [f"note: line {number}: '{CHAIN_COLUMN}' mentions subagents without the words 'with subagents', "
-              "not counted" for position, number in log.near_misses if position > start]
+    lines += [f"note: {place}: '{CHAIN_COLUMN}' mentions subagents without the words 'with subagents', "
+              "not counted" for position, place in log.near_misses if position > start]
     return entries_due or subagents_due, lines
 
 
@@ -232,6 +319,41 @@ def check_reviews(log):
     if not due:
         lines.append("eval review: none due")
     return due, lines
+
+
+def eval_offer_line(log):
+    """The main workers whose latest entries hold neither a run nor a declined eval."""
+    due = []
+    for worker in GROUPS:
+        latest = [result for name, result in log.results if name == worker][-OFFER_AFTER:]
+        if latest and all(result.startswith(NO_EVAL) for result in latest):
+            due.append(worker)
+    return f"eval offer due for an eligible task: {', '.join(due) or 'none'}"
+
+
+# ---------------------------------------------------------------------------
+# Closed tasks
+# ---------------------------------------------------------------------------
+
+def closed_task_lines(root, log):
+    """A line for each task with a v0.3 outcome in its live trace and no built row."""
+    closed, notes = set(), []
+    for path in sorted((root / TRACES_PATH).glob(f"*/{TRACE_PREFIX}*.jsonl")):
+        name = path.relative_to(root).as_posix()
+        try:
+            events, bad = read_jsonl(path)
+        except (OSError, UnicodeDecodeError) as exc:
+            notes.append(f"note: {name} could not be read ({type(exc).__name__})")
+            continue
+        current = [event for event in events if event.get("schema_version") == TRACE_VERSION]
+        if len(current) < len(events):
+            continue
+        if bad:
+            notes.append(f"note: {name}: {bad} line(s) could not be read")
+        if any(event.get("event") == "outcome" for event in current):
+            closed.add(path.stem[len(TRACE_PREFIX):])
+    return [f"closed task without a row: {task_id}: {log.not_built.get(task_id, NOT_EXPORTED)}"
+            for task_id in sorted(closed - log.built_ids)] + notes
 
 
 # ---------------------------------------------------------------------------
@@ -281,11 +403,11 @@ def compaction_lines(path, since):
 # CLI
 # ---------------------------------------------------------------------------
 
-def stop(problems):
-    """Print the problems to stderr and exit 2."""
+def stop(problems, path=LOG_PATH):
+    """Print the problems of one file to stderr and exit 2."""
     print("check_revisit_due.py: error: not known whether a review is due", file=sys.stderr)
     for number, text in problems[:PROBLEMS_SHOWN]:
-        place = LOG_PATH.as_posix() if number is None else f"{LOG_PATH.as_posix()} line {number}"
+        place = path.as_posix() if number is None else f"{path.as_posix()} line {number}"
         print(f"  {place}: {text}", file=sys.stderr)
     if len(problems) > PROBLEMS_SHOWN:
         print(f"  and {len(problems) - PROBLEMS_SHOWN} more", file=sys.stderr)
@@ -304,19 +426,16 @@ def build_parser():
 def main(argv=None):
     args = build_parser().parse_args(argv)
     root = Path(args.repo_root)
-    try:
-        text = (root / LOG_PATH).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        stop([(None, f"missing or unreadable ({type(exc).__name__})")])
-    log = read_log(text)
-    if log.problems:
-        stop(log.problems)
+    log, built = read_logs(root)
 
     revisit_due, revisit_lines = check_revisit(log)
     review_due, review_lines = check_reviews(log)
     since = log.revisit[0] if log.revisit else None
     notes = [f"note: {text}" for text in log.notes]
-    for line in [*revisit_lines, *review_lines, *notes, *compaction_lines(root / COMPACTIONS_PATH, since)]:
+    more = [eval_offer_line(log), *closed_task_lines(root, log)]
+    if not built:
+        more.append(f"no built log ({BUILT_PATH.as_posix()}): only the typed rows are counted")
+    for line in [*revisit_lines, *review_lines, *more, *notes, *compaction_lines(root / COMPACTIONS_PATH, since)]:
         print(line)
     sys.exit(1 if revisit_due or review_due else 0)
 

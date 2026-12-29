@@ -58,6 +58,79 @@
     "cost_usd": {"type": ["number", "null"], "minimum": 0},
     "peak_context_pct": {"type": ["number", "null"], "minimum": 0, "maximum": 100},
     "compacted": {"type": ["boolean", "null"]},
+    "subagent_turns": {
+      "description": "Turns taken by subagents, as recorded. Null: not known, or the trace does not record it. 0 is a recorded count.",
+      "type": ["integer", "null"],
+      "minimum": 0
+    },
+    "reason_code": {
+      "description": "A short code from the trace, never typed text. The codes are not a fixed list.",
+      "type": "string",
+      "pattern": "^[a-z0-9_]+$(?!\\n)"
+    },
+    "step_list": {
+      "description": "How much of a recorded step list is not fully known. Null if the trace has no step list here, as in every trace of schema 0.1. complete can be false while not_fully_known_count is 0, because steps may be missing from the list.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": [
+        "complete",
+        "incomplete_reasons",
+        "step_count",
+        "not_fully_known_count",
+        "unknown_reasons"
+      ],
+      "properties": {
+        "complete": {
+          "description": "As recorded. False if a step is not fully known or a transcript is missing.",
+          "type": "boolean"
+        },
+        "incomplete_reasons": {
+          "description": "As recorded: why the list is not complete. Empty exactly when complete is true.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/reason_code"}
+        },
+        "step_count": {"description": "As recorded.", "$ref": "#/$defs/count"},
+        "not_fully_known_count": {
+          "description": "As recorded: the steps in the list that are not fully known. Steps missing from the list are not counted.",
+          "$ref": "#/$defs/count"
+        },
+        "unknown_reasons": {
+          "description": "For each reason code, the number of steps that carry it. Empty exactly when not_fully_known_count is 0. One step can carry several reasons, so the numbers can add up to more than not_fully_known_count.",
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/reason_code"},
+          "additionalProperties": {"type": "integer", "minimum": 1}
+        }
+      },
+      "allOf": [
+        {
+          "if": {"required": ["complete"], "properties": {"complete": {"const": true}}},
+          "then": {
+            "properties": {
+              "incomplete_reasons": {"maxItems": 0},
+              "not_fully_known_count": {"maximum": 0}
+            }
+          }
+        },
+        {
+          "if": {"required": ["complete"], "properties": {"complete": {"const": false}}},
+          "then": {"properties": {"incomplete_reasons": {"minItems": 1}}}
+        },
+        {
+          "if": {
+            "required": ["not_fully_known_count"],
+            "properties": {"not_fully_known_count": {"const": 0}}
+          },
+          "then": {"properties": {"unknown_reasons": {"maxProperties": 0}}}
+        },
+        {
+          "if": {
+            "required": ["not_fully_known_count"],
+            "properties": {"not_fully_known_count": {"type": "integer", "minimum": 1}}
+          },
+          "then": {"properties": {"unknown_reasons": {"minProperties": 1}}}
+        }
+      ]
+    },
     "coverage_entry": {
       "type": "object",
       "additionalProperties": false,
@@ -185,9 +258,13 @@
             }
           }
         },
-        "corrections": {"$ref": "#/$defs/counted_events"},
+        "corrections": {
+          "description": "One entry per correction event, in the order of the bundle.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/correction"}
+        },
         "fix_counts": {
-          "description": "From the correction events, each field over only the corrections that carry it. claims_fixed is trace schema 0.1; the other three are 0.2. They are never added together or converted.",
+          "description": "From the correction events, each field over only the corrections that carry it. claims_fixed is trace schema 0.1; the other three are from 0.2. They are never added together or converted.",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -220,6 +297,50 @@
         }
       }
     },
+    "correction": {
+      "description": "instruction, instruction_fault and context_verdict are as recorded, and mean what the trace schema says. All three are null for a correction of trace schema 0.1 or 0.2, which does not record them.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event_id", "time", "instruction", "instruction_fault", "context_verdict"],
+      "properties": {
+        "event_id": {"$ref": "#/$defs/event_id"},
+        "time": {"description": "When the correction was recorded, not when the fault was made.", "$ref": "#/$defs/time"},
+        "instruction": {
+          "description": "The one instruction behind the fault: a rule file, relative to the harness repo root, and the heading of a section in it. Null exactly when instruction_fault is none or null.",
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["path", "heading"],
+          "properties": {
+            "path": {"type": "string", "minLength": 1},
+            "heading": {"type": "string", "minLength": 1}
+          }
+        },
+        "instruction_fault": {
+          "description": "none: looked at, and no instruction was behind the fault. Null: not known, or not recorded by the trace schema version.",
+          "enum": ["not_followed", "wrong", "missing", "none", null]
+        },
+        "context_verdict": {
+          "description": "Whether context pressure caused the fault. possible: assessed but not settled. Null: not assessed, or not recorded by the trace schema version.",
+          "enum": ["likely", "possible", "ruled_out", null]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["instruction_fault"],
+            "properties": {"instruction_fault": {"enum": ["not_followed", "wrong", "missing"]}}
+          },
+          "then": {"properties": {"instruction": {"not": {"type": "null"}}}}
+        },
+        {
+          "if": {
+            "required": ["instruction_fault"],
+            "properties": {"instruction_fault": {"enum": ["none", null]}}
+          },
+          "then": {"properties": {"instruction": {"type": "null"}}}
+        }
+      ]
+    },
     "hop": {
       "type": "object",
       "additionalProperties": false,
@@ -232,6 +353,8 @@
         "cost_usd",
         "peak_context_pct",
         "compacted",
+        "subagent_turns",
+        "step_list",
         "rules",
         "events"
       ],
@@ -245,9 +368,11 @@
         },
         "harness_commit": {"type": ["string", "null"], "minLength": 1},
         "harness_dirty": {"type": ["boolean", "null"]},
-        "cost_usd": {"description": "From the hop_run, as are peak_context_pct and compacted.", "$ref": "#/$defs/cost_usd"},
+        "cost_usd": {"description": "From the hop_run, as are peak_context_pct, compacted and subagent_turns. All four are null without one.", "$ref": "#/$defs/cost_usd"},
         "peak_context_pct": {"$ref": "#/$defs/peak_context_pct"},
         "compacted": {"$ref": "#/$defs/compacted"},
+        "subagent_turns": {"$ref": "#/$defs/subagent_turns"},
+        "step_list": {"description": "From the hop_steps. Null without one.", "$ref": "#/$defs/step_list"},
         "rules": {
           "description": "The rule checks. Null for a hop without a brief or without a number, which is not checked.",
           "type": ["object", "null"],
@@ -301,13 +426,23 @@
     "orchestrator_session": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["event_id", "time", "cost_usd", "peak_context_pct", "compacted"],
+      "required": [
+        "event_id",
+        "time",
+        "cost_usd",
+        "peak_context_pct",
+        "compacted",
+        "subagent_turns",
+        "step_list"
+      ],
       "properties": {
         "event_id": {"$ref": "#/$defs/event_id"},
         "time": {"description": "When the session ended.", "$ref": "#/$defs/time"},
         "cost_usd": {"$ref": "#/$defs/cost_usd"},
         "peak_context_pct": {"$ref": "#/$defs/peak_context_pct"},
-        "compacted": {"$ref": "#/$defs/compacted"}
+        "compacted": {"$ref": "#/$defs/compacted"},
+        "subagent_turns": {"$ref": "#/$defs/subagent_turns"},
+        "step_list": {"$ref": "#/$defs/step_list"}
       }
     }
   }

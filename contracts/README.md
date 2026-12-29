@@ -20,4 +20,4 @@ The scripts now write v0.3 (`trace_event.py`, `hop_close.py`, `export_trace.py`)
 
 ## Eval results
 
-`results.v0.1.schema.json` is the format of `results/eval_results.json` in the exchange folder. It is a draft: no script here reads it yet, and it may change without a new version until one does. Copy it again from harness-evals before building on it. Its fixtures stay in harness-evals.
+`results.v0.1.schema.json` is the format of `results/eval_results.json` in the exchange folder. `scripts/build_track_record.py` has read it since 2026-12-29, so a change now needs a new version: change it in harness-evals first, then copy it here. Its fixtures stay in harness-evals.
