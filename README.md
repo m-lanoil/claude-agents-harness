@@ -60,7 +60,7 @@ From "Proven (evidence)" in [`docs/STATUS.md`](docs/STATUS.md), last reviewed 20
 | Fetch cap refuses over-budget fetches | Owner-run live check, Track-record entry | 2026-11-07 |
 | Owner-reported, sanitized task outcomes | Owner's local Track-record log (not tracked) | — |
 
-What is not shown, including success rates, cost per task and any end-to-end pipeline run: "Not yet evidenced" in [`docs/STATUS.md`](docs/STATUS.md).
+What is not shown, including success rates, cost per task and a pipeline run through all five phases: "Not yet evidenced" in [`docs/STATUS.md`](docs/STATUS.md).
 
 ## Repo map
 
@@ -71,7 +71,7 @@ What is not shown, including success rates, cost per task and any end-to-end pip
 - `docs/`: operator guide, status and the protocols run from a root session.
 - `logs/`: blank templates of the gitignored runtime logs, plus the ephemeral task-log protocol.
 - `output/`: placeholder folders for gitignored deliverables, plus an archive template.
-- `pipeline/`: five-phase pipeline spec, phase files and taste preferences; unused in this repo (a copy in harness-evals ran the first two phases once).
+- `pipeline/`: five-phase pipeline spec, phase files and taste preferences; unused in this repo; a copy in harness-evals built four features there, from planning to publicizing, without the research phase.
 - `scripts/`: maintenance checks, the import and grounding checkers, trace capture and export, the track-record build, fresh-clone setup, the test runner and their tests.
 - `servers/`: the four MCP servers, their tests and the tool-building loop.
 - `tests/`: config-template, rule-frontmatter and log-coverage tests.
