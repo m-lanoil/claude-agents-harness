@@ -32,6 +32,12 @@ three interactive routing prompts (worker chain, output path, required sections)
 When any of those flags are omitted, the coordinator falls back to the interactive `input()`
 prompt for that value — backward-compatible with the original interactive workflow.
 
+## Fetch cap
+
+Before each hop the coordinator reads the `Suggested fetch budget: N` line of the approved prompt, prints
+the cap and sets it as `DOCS_FETCHER_MAX_URLS` for every worker session of that hop, retries and resumed
+sessions included. Each session counts from zero. Without such a line there is no cap.
+
 ## Pre-registering approved URLs (`--approved-urls`)
 
 The `--approved-urls` flag lets the Orchestrator inject URLs into the Source Registry
