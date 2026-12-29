@@ -105,6 +105,7 @@ class Env:
     def commit(self):
         self.git("init", "-q")
         self.git("config", "commit.gpgsign", "false")
+        self.git("config", "maintenance.auto", "false")  # its lock file can vanish between two files() calls
         self.git("add", ".")
         self.git("commit", "-q", "-m", "one")
 
