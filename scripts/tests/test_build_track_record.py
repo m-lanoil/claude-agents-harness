@@ -215,8 +215,8 @@ class Env:
         self.results_path.write_text(json.dumps(results), encoding="utf-8")
 
     def run(self, script=SCRIPT):
-        extra = ["--exchange", str(self.exchange)] if script == SCRIPT else []
-        done = subprocess.run([sys.executable, str(script), *extra, "--repo-root", str(self.repo)],
+        done = subprocess.run([sys.executable, str(script), "--exchange", str(self.exchange),
+                               "--repo-root", str(self.repo)],
                               capture_output=True, text=True, cwd=self.tmp, timeout=60)
         assert "Traceback" not in done.stderr, done.stderr
         return done
@@ -623,6 +623,9 @@ def test_the_due_check_reads_what_is_built(env):
     assert "(3 now; " in done.stdout
     assert "subagent entries since the last revisit: 1 of 3\n" in done.stdout
     assert "evals scored: developer 1\n" in done.stdout
+    assert "fetch_budget: 0 misses in 1 scorable hop\n" in done.stdout
+    assert "corrections that name no instruction, counted for none: 1\n" in done.stdout
+    assert "tasks the results refused, not counted: 1\n" in done.stdout
     assert "eval offer due for an eligible task: content\n" in done.stdout
     assert f"closed task without a row: {THIRD}: no outcome in this delivery\n" in done.stdout
     assert "closed task without a row: 2026-12-04-refused-task: a hop has no brief\n" in done.stdout

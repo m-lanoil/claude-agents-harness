@@ -12,4 +12,4 @@ The last three columns split the old count. Each is an exact number, 0 included,
 - Deliverable faults fixed: faults fixed in the deliverable: bugs, wrong results, missing parts.
 - Process errors fixed: a rule or a step not followed.
 
-Entries are added by the log's owner, or by the Orchestrator with the owner's explicit approval, and must be sanitized of client details. A hop-close step should propose an entry. Record a held review of a worker's evals in a line `Last eval review: <worker>, <date>, at <n> evals` below the `Last revisit` line; `scripts/check_revisit_due.py` reads both.
+Entries are added by the log's owner, or by the Orchestrator with the owner's explicit approval, and must be sanitized of client details. A hop-close step should propose an entry. Record a held review of a worker's evals in a line `Last eval review: <worker>, <date>, at <n> evals` below the `Last revisit` line; `scripts/check_revisit_due.py` reads both. Record a closed trigger review in a line `Last trigger review: <trigger>, <UTC time>, fixed|kept|declined|dropped` in the same place (`workers/orchestrator/REVISIT_PROTOCOL.md`).

@@ -2,9 +2,12 @@
 nothing may be said about it.
 
 The script runs as a separate process from a working directory outside the repo, against a made-up
-log in a fake repo root. Every call checks that no cell text and no path shows up, and that the
+log in a fake repo root and a made-up exchange. HARNESS_EXCHANGE_DIR of the shell is never passed
+on, so the real exchange is not read. Made-up results pass the results schema; a test that needs a
+broken file edits it after. Every call checks that no cell text and no path shows up, and that the
 script changed no file."""
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -12,6 +15,8 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "check_revisit_due.py"
+RESULTS_SCHEMA = SCRIPT.parent.parent / "contracts" / "results.v0.1.schema.json"
+EXCHANGE_VARIABLE = "HARNESS_EXCHANGE_DIR"
 SECRET = "SECRET-TEXT-5c9e"
 COLUMNS = ["Date", "Task type", "Worker chain", "Baseline", "Baseline estimate", "Claims fixed", "How found",
            "Used as deliverable", "Human touchpoints", "Handed off", "Extension needed", "Recurrence", "Error cost",
@@ -50,6 +55,22 @@ class Env:
         self.log_path = self.repo / "logs" / "TRACK_RECORD.md"
         self.compactions_path = self.repo / "logs" / "compactions.jsonl"
         self.log_path.parent.mkdir(parents=True)
+        self.exchange = tmp_path / "exchange"
+        self.exchange.mkdir()
+        self.results_path = self.exchange / "results" / "eval_results.json"
+
+    def results(self, *tasks, refused=()):
+        """Write the results of the made-up tasks, after checking them against the schema."""
+        validators = pytest.importorskip("jsonschema.validators")
+        made = results_of(tasks, refused)
+        schema = json.loads(RESULTS_SCHEMA.read_text(encoding="utf-8"))
+        validators.Draft202012Validator(schema).validate(made)
+        self.write_results(json.dumps(made))
+        return made
+
+    def write_results(self, text):
+        self.results_path.parent.mkdir(exist_ok=True)
+        self.results_path.write_text(text, encoding="utf-8")
 
     def log(self, rows, records=(REVISIT,), columns=COLUMNS):
         self.log_path.write_text(build_log(rows, records, columns), encoding="utf-8")
@@ -58,12 +79,18 @@ class Env:
         self.compactions_path.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8")
 
     def files(self):
-        return {path: path.read_bytes() for path in self.repo.rglob("*") if path.is_file()}
+        return {path: path.read_bytes() for path in self.tmp.rglob("*") if path.is_file()}
 
-    def call(self):
+    def call(self, option=True, variable=None):
+        """option: the folder for --exchange, True for the made-up exchange, None for no option.
+        variable: the value of HARNESS_EXCHANGE_DIR, None for unset."""
         before = self.files()
-        done = subprocess.run([sys.executable, str(SCRIPT), "--repo-root", str(self.repo)],
-                              capture_output=True, text=True, cwd=self.tmp, timeout=60)
+        environ = {name: value for name, value in os.environ.items() if name != EXCHANGE_VARIABLE}
+        if variable is not None:
+            environ[EXCHANGE_VARIABLE] = str(variable)
+        extra = [] if option is None else ["--exchange", str(self.exchange if option is True else option)]
+        done = subprocess.run([sys.executable, str(SCRIPT), "--repo-root", str(self.repo), *extra],
+                              capture_output=True, text=True, cwd=self.tmp, timeout=60, env=environ)
         shown = done.stdout + done.stderr
         assert self.files() == before
         assert SECRET not in shown and str(self.tmp) not in shown
@@ -138,7 +165,8 @@ def under(count):
 
 
 def due(count):
-    return f"revisit due: {count} entries with subagents since the last revisit, due at 3"
+    return (f"review due: subagents: {count} entries with subagents since the last revisit, due at 3; "
+            "it reviews subagent use only")
 
 
 def chains(marks):
@@ -743,3 +771,491 @@ def test_an_unreadable_built_log(env, content, reason):
         path.write_bytes(content)
     done = env.fails(reason)
     assert "logs/TRACK_RECORD_BUILT.md: " in done.stderr
+
+
+# ---------------------------------------------------------------------------
+# Made-up eval results
+# ---------------------------------------------------------------------------
+
+RULES = ("staleness_log", "fetch_checkpoint", "fetch_budget", "source_registration", "standards_read")
+RULE = "fetch_checkpoint"
+MARKS = {"m": "miss", "p": "pass", "u": "unknown", "n": "not_applicable"}
+TASK_A, TASK_B = "2025-03-01-first-task", "2025-03-02-second-task"
+NAMED = "rules/a.md, Counting"
+NO_RESULTS = "no results yet: the exchange has no results file and no delivery"
+
+
+def at(minute):
+    return f"2025-03-01T10:{minute:02d}:00.000000Z"
+
+
+def hop(minute, mark="m", number=1, worker="developer", steps="steps-1", time=True):
+    """A hop whose RULE has the result of mark; every other rule does not apply."""
+    rules = {name: {"result": MARKS[mark] if name == RULE else "not_applicable", "reason": SECRET, "steps": []}
+             for name in RULES}
+    return {"hop": number, "worker": worker, "time": at(minute) if time else None, "harness_commit": None,
+            "harness_dirty": None, "cost_usd": None, "peak_context_pct": None, "compacted": None,
+            "subagent_turns": None, "step_list": None, "rules": rules,
+            "events": {"brief": "brief-1", "hop_run": None, "hop_steps": steps, "hop_result": None}}
+
+
+def hops(marks, start=1):
+    """One hop for each letter of marks, a minute apart."""
+    return [hop(start + index, mark, number=index + 1) for index, mark in enumerate(marks)]
+
+
+def correction(minute, name=NAMED, fault="not_followed", verdict=None, event_id=None):
+    """name: "<path>, <heading>", or None for a correction without an instruction."""
+    instruction = None
+    if name is None:
+        fault = "none"
+    else:
+        path, heading = name.split(", ", 1)
+        instruction = {"path": path, "heading": heading}
+    return {"event_id": event_id or f"correction-{minute}", "time": at(minute), "instruction": instruction,
+            "instruction_fault": fault, "context_verdict": verdict}
+
+
+def task(task_id=TASK_A, hops=(), corrections=()):
+    nothing = {"value": None, "known": 0, "null": 0, "event_ids": []}
+    decided = {"count": 0, "event_ids": []}
+    return {"task_id": task_id, "schema_version": "0.3", "date": {"value": None, "event_ids": []}, "workers": [],
+            "gates": {"count": 0, "by_decision": {"approved": decided, "revised": decided, "rejected": decided}},
+            "corrections": list(corrections),
+            "fix_counts": {name: nothing for name in ("claims_fixed", "unsupported_claims_fixed",
+                                                      "deliverable_faults_fixed", "process_errors_fixed")},
+            "worker_cost_usd": nothing, "orchestrator_cost_usd": nothing, "hops": list(hops),
+            "orchestrator_sessions": []}
+
+
+def results_of(tasks, refused=()):
+    coverage = [{"task_id": made["task_id"], "delivery": 1, "manifest_sha256": "0" * 64, "status": "evaluated",
+                 "reason": None} for made in tasks]
+    coverage += [{"task_id": task_id, "delivery": 1, "manifest_sha256": None, "status": "refused",
+                  "reason": SECRET} for task_id in refused]
+    return {"results_version": "0.1", "made_at": at(59), "harness_evals_commit": None, "harness_evals_dirty": None,
+            "coverage": sorted(coverage, key=lambda entry: entry["task_id"]), "tasks": list(tasks)}
+
+
+def closed(name, time, result="fixed"):
+    return f"Last trigger review: {name}, {time}, {result}"
+
+
+def run(env, code, *records, rows=()):
+    env.log(list(rows), records=[REVISIT, *records])
+    done = env.call()
+    assert done.returncode == code, done.stdout + done.stderr
+    return done.stdout.splitlines()
+
+
+def line_of(lines, start):
+    found = [line for line in lines if line.startswith(start)]
+    assert len(found) == 1, lines
+    return found[0]
+
+
+# ---------------------------------------------------------------------------
+# Rule triggers
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("marks, code, words", [
+    ("pp", 0, "0 misses in 2 scorable hops"),
+    ("mp", 0, "1 miss in 2 scorable hops"),
+    ("mmpp", 0, "2 misses in 4 scorable hops"),
+    ("mmm", 1, "3 misses in 3 scorable hops"),
+    ("mmmpp", 1, "3 misses in 5 scorable hops"),
+    ("mmmppp", 0, "2 misses in the last 5 of 6 scorable hops"),
+    ("mmmpppp", 0, "1 miss in the last 5 of 7 scorable hops"),
+    ("muunmnm", 1, "3 misses in 3 scorable hops"),
+    ("mmuunn", 0, "2 misses in 2 scorable hops"),
+    ("mmmppuunnu", 1, "3 misses in 5 scorable hops"),
+])
+def test_a_rule_is_due_at_3_misses_in_the_last_5_scorable_hops(env, marks, code, words):
+    env.results(task(hops=hops(marks)))
+    lines = run(env, code)
+    if code:
+        assert f"review due: {RULE}: {words}, due at 3 misses in 5" in lines
+    else:
+        assert f"{RULE}: {words}" in lines
+
+
+def test_every_rule_has_a_line_when_nothing_is_due(env):
+    env.results(task(hops=hops("m")))
+    lines = run(env, 0)
+    for rule in RULES:
+        count = "1 miss in 1 scorable hop" if rule == RULE else "0 misses in 0 scorable hops"
+        assert f"{rule}: {count}" in lines
+    assert NO_RESULTS not in lines
+
+
+@pytest.mark.parametrize("first, second, code, words", [
+    # Taken task by task, the second case of each pair would give the other answer.
+    ([hop(2, "p"), hop(4, "p"), hop(6, "p")], [hop(1), hop(3), hop(5)], 0, f"{RULE}: 2 misses in the last 5"),
+    ([hop(4), hop(5), hop(6)], [hop(1, "p"), hop(2, "p"), hop(7, "p")], 1, f"review due: {RULE}: 3 misses"),
+])
+def test_hops_of_two_tasks_are_ordered_by_time(env, first, second, code, words):
+    env.results(task(TASK_A, hops=first), task(TASK_B, hops=second))
+    assert line_of(run(env, code), words)
+
+
+def test_the_evidence_of_a_rule_is_each_miss_of_the_last_5(env):
+    env.results(task(TASK_A, hops=[hop(1, number=1), hop(3, number=2, worker="scout", steps="steps-a")]),
+                task(TASK_B, hops=[hop(2, "p"), hop(4, number=2, steps=None), hop(5, "p"), hop(6, "p")]))
+    lines = run(env, 0)
+    assert f"{RULE}: 2 misses in the last 5 of 6 scorable hops" in lines
+    env.results(task(TASK_A, hops=[hop(2, number=1), hop(3, number=2, worker="scout", steps="steps-a")]),
+                task(TASK_B, hops=[hop(1), hop(4, number=2, steps=None), hop(5, "p"), hop(6, "p")]))
+    lines = run(env, 1)
+    at_line = lines.index(f"review due: {RULE}: 3 misses in the last 5 of 6 scorable hops, due at 3 misses in 5")
+    assert lines[at_line + 1:at_line + 4] == [
+        f"  miss: {TASK_A}, hop 1, developer, hop_steps steps-1",
+        f"  miss: {TASK_A}, hop 2, scout, hop_steps steps-a",
+        f"  miss: {TASK_B}, hop 2, developer, hop_steps unknown",
+    ]
+    assert not lines[at_line + 4].startswith("  miss")
+
+
+def test_a_hop_without_a_time_is_noted_and_not_counted(env):
+    env.results(task(hops=[hop(1), hop(2, number=2), hop(3, number=3, time=False)]))
+    lines = run(env, 0)
+    assert f"{RULE}: 2 misses in 2 scorable hops" in lines
+    assert f"note: {TASK_A} hop 3: rule results but no time, not counted" in lines
+
+
+def test_a_hop_without_rules_is_neither_counted_nor_noted(env):
+    env.results(task(hops=[{**hop(1, time=False), "rules": None}]))
+    lines = run(env, 0)
+    assert f"{RULE}: 0 misses in 0 scorable hops" in lines
+    assert not [line for line in lines if line.startswith("note:")]
+
+
+# ---------------------------------------------------------------------------
+# Instruction and context triggers
+# ---------------------------------------------------------------------------
+
+def test_one_correction_of_an_instruction_is_not_due(env):
+    env.results(task(corrections=[correction(1)]))
+    lines = run(env, 0)
+    assert f"{NAMED}: 1 correction" in lines
+    assert "context_pressure: 0 corrections with the verdict likely" in lines
+
+
+@pytest.mark.parametrize("second", [TASK_A, TASK_B])
+def test_two_corrections_of_an_instruction_are_due_in_one_task_or_two(env, second):
+    if second == TASK_A:
+        env.results(task(corrections=[correction(1), correction(2, fault="wrong")]))
+    else:
+        env.results(task(TASK_A, corrections=[correction(1)]),
+                    task(TASK_B, corrections=[correction(2, fault="wrong")]))
+    lines = run(env, 1)
+    at_line = lines.index(f"review due: {NAMED}: 2 corrections, due at 2")
+    assert lines[at_line + 1:at_line + 3] == [
+        f"  correction: {TASK_A}, correction-1, {at(1)}, fault not_followed",
+        f"  correction: {second}, correction-2, {at(2)}, fault wrong",
+    ]
+
+
+def test_the_same_heading_in_two_files_is_two_instructions(env):
+    env.results(task(corrections=[correction(1), correction(2, "rules/b.md, Counting")]))
+    lines = run(env, 0)
+    assert f"{NAMED}: 1 correction" in lines
+    assert "rules/b.md, Counting: 1 correction" in lines
+
+
+def test_a_heading_with_commas_is_counted_and_can_be_closed(env):
+    name = "rules/a.md, Read, count, and report"
+    env.results(task(corrections=[correction(1, name), correction(2, name)]))
+    assert f"review due: {name}: 2 corrections, due at 2" in run(env, 1)
+    assert (f"{name}: dropped by the review of 2025-03-01T11:00Z, never due"
+            in run(env, 0, closed(name, "2025-03-01T11:00Z", "dropped")))
+
+
+def test_corrections_without_an_instruction_and_refused_tasks_are_counted(env):
+    env.results(task(corrections=[correction(1, None), correction(2, None), correction(3)]),
+                refused=["2025-03-03-refused-task", "2025-03-04-refused-task"])
+    lines = run(env, 0)
+    assert "corrections that name no instruction, counted for none: 2" in lines
+    assert "tasks the results refused, not counted: 2" in lines
+
+
+@pytest.mark.parametrize("verdicts, code, words", [
+    (["likely"], 0, "context_pressure: 1 correction with the verdict likely"),
+    (["likely", "possible", "ruled_out", None], 0, "context_pressure: 1 correction with the verdict likely"),
+    (["likely", "likely"], 1, "review due: context_pressure: 2 corrections with the verdict likely, due at 2"),
+])
+def test_context_pressure_is_due_at_2_likely_verdicts(env, verdicts, code, words):
+    env.results(task(corrections=[correction(n, None, verdict=verdict) for n, verdict in enumerate(verdicts, 1)]))
+    lines = run(env, code)
+    assert words in lines
+    if code:
+        assert f"  correction: {TASK_A}, correction-1, {at(1)}, fault none" in lines
+
+
+# ---------------------------------------------------------------------------
+# Closing a review
+# ---------------------------------------------------------------------------
+
+# trigger -> (task with evidence at minutes 10 and on, the start of its due line)
+KINDS = {
+    RULE: (task(hops=hops("mmm", start=10)), f"review due: {RULE}: "),
+    NAMED: (task(corrections=[correction(10), correction(11)]), f"review due: {NAMED}: "),
+    "context_pressure": (task(corrections=[correction(10, None, verdict="likely"),
+                                           correction(11, None, verdict="likely")]),
+                         "review due: context_pressure: "),
+}
+
+
+@pytest.mark.parametrize("name", KINDS)
+@pytest.mark.parametrize("result", ["fixed", "kept", "declined", "dropped"])
+def test_a_review_line_closes_each_kind_of_trigger(env, name, result):
+    made, due_start = KINDS[name]
+    env.results(made)
+    assert line_of(run(env, 1), due_start)
+    lines = run(env, 0, closed(name, "2025-03-01T11:00Z", result))
+    if result == "dropped":
+        assert f"{name}: dropped by the review of 2025-03-01T11:00Z, never due" in lines
+    elif name == NAMED:
+        # An instruction without a counted correction has no line.
+        assert not [found for found in lines if found.startswith(f"{NAMED}: ")]
+    else:
+        assert line_of(lines, f"{name}: ").endswith("since the review of 2025-03-01T11:00Z")
+
+
+@pytest.mark.parametrize("name", KINDS)
+@pytest.mark.parametrize("time, code", [
+    ("2025-03-01T10:09:59.999999Z", 1),  # the first evidence is after it
+    ("2025-03-01T10:10Z", 0),            # the first evidence is at it
+    ("2025-03-01T10:10:00.000001Z", 0),  # the first evidence is before it
+])
+def test_only_evidence_after_the_review_time_counts(env, name, time, code):
+    env.results(KINDS[name][0])
+    run(env, code, closed(name, time))
+
+
+@pytest.mark.parametrize("name", KINDS)
+def test_a_trigger_can_be_due_again_after_fixed(env, name):
+    env.results(KINDS[name][0])
+    lines = run(env, 1, closed(name, "2025-03-01T09:00Z"))
+    assert "since the review of 2025-03-01T09:00Z, due at" in line_of(lines, KINDS[name][1])
+
+
+@pytest.mark.parametrize("records, code", [
+    ([closed(RULE, "2025-03-01T11:00Z"), closed(RULE, "2025-03-01T09:00Z")], 0),
+    ([closed(RULE, "2025-03-01T09:00Z"), closed(RULE, "2025-03-01T11:00Z")], 0),
+    ([closed(RULE, "2025-03-01T11:00Z", "dropped"), closed(RULE, "2025-03-01T09:00Z", "kept")], 0),
+    # kept after dropped starts the trigger again.
+    ([closed(RULE, "2025-03-01T09:00Z", "dropped"), closed(RULE, "2025-03-01T09:30Z", "kept")], 1),
+    # Of two lines with one time, the later one counts.
+    ([closed(RULE, "2025-03-01T09:00Z", "dropped"), closed(RULE, "2025-03-01T09:00:00Z", "kept")], 1),
+])
+def test_the_latest_review_line_of_a_trigger_counts(env, records, code):
+    env.results(KINDS[RULE][0])
+    run(env, code, *records)
+
+
+def test_a_review_of_one_trigger_leaves_the_others(env):
+    env.results(task(hops=hops("mmm"), corrections=[correction(1), correction(2)]))
+    lines = run(env, 1, closed(RULE, "2025-03-01T11:00Z"))
+    assert line_of(lines, f"review due: {NAMED}: ")
+
+
+def test_a_revisit_line_does_not_clear_a_rule_trigger(env):
+    env.results(KINDS[RULE][0])
+    env.log([], records=["Last revisit: 2026-12-01, at 0 entries"])
+    assert env.call().returncode == 1
+
+
+def test_a_trigger_review_does_not_restart_the_20_entry_count(env):
+    lines = run(env, 1, closed("subagents", "2025-03-01T11:00Z"), rows=[entry()] * 20)
+    assert lines[0].startswith("revisit due: 20 entries")
+
+
+def test_an_instruction_that_no_correction_names_is_only_noted(env):
+    env.results(task(corrections=[correction(1)]))
+    lines = run(env, 0, closed("rules/a.md, Countin", "2025-03-01T11:00Z"))
+    assert ("note: the trigger review of 'rules/a.md, Countin' matches no correction in the results; "
+            "check the path and heading") in lines
+    assert f"{NAMED}: 1 correction" in lines
+
+
+@pytest.mark.parametrize("result", ["fixed", "kept", "declined"])
+@pytest.mark.parametrize("dates, code, count", [
+    (["2025-03-09", "2025-03-10", "2025-03-11"], 0, 2),
+    (["2025-03-09", "2025-03-09", "2025-03-09"], 0, 0),
+    (["2025-03-10", "2025-03-10", "2025-03-10"], 1, 3),
+    (["2025-03-11", "2025-03-11", "2025-03-11"], 1, 3),
+])
+def test_subagent_entries_count_from_the_day_of_the_review(env, result, dates, code, count):
+    rows = [entry(chain=USED, date=date) for date in dates]
+    lines = run(env, code, closed("subagents", "2025-03-10T15:00Z", result), rows=rows)
+    since = "since the last revisit and the review of 2025-03-10T15:00Z"
+    if code:
+        assert lines[1] == (f"review due: subagents: {count} entries with subagents {since}, due at 3; "
+                            "it reviews subagent use only")
+    else:
+        assert lines[1] == f"subagent entries {since}: {count} of 3"
+
+
+def test_subagent_entries_still_need_a_position_after_the_revisit(env):
+    env.log([entry(chain=USED)] * 4,
+            records=["Last revisit: 2026-12-01, at 2 entries", closed("subagents", "2025-03-10T15:00Z")])
+    done = env.call()
+    assert done.returncode == 0
+    assert done.stdout.splitlines()[1].endswith(": 2 of 3")
+
+
+def test_dropped_subagents_are_never_due(env):
+    lines = run(env, 0, closed("subagents", "2025-03-10T15:00Z", "dropped"), rows=[entry(chain=USED)] * 5)
+    assert lines[1] == "subagents: dropped by the review of 2025-03-10T15:00Z, never due"
+
+
+@pytest.mark.parametrize("record, reason", [
+    (f"Last trigger review: {SECRET}", "malformed"),
+    ("Last trigger review: fetch_budget, 2025-03-01T10:00Z", "malformed"),
+    ("Last trigger review: fetch_budget, 2025-03-01T10:00Z, done", "malformed"),
+    ("Last trigger review: fetch_budget, 2025-03-01, fixed", "malformed"),
+    ("Last trigger review: fetch_budget, 2025-03-01T10:00, fixed", "malformed"),
+    ("Last trigger review: fetch_budget, 2025-03-01T10:00+00:00, fixed", "malformed"),
+    ("Last trigger review: fetch_budget, 2025-02-30T10:00Z, fixed", "malformed"),
+    ("Last trigger review: fetch_budget 2025-03-01T10:00Z, fixed", "malformed"),
+    ("last trigger review: fetch_budget, 2025-03-01T10:00Z, fixed", "malformed"),
+    ("- Last trigger review: fetch_budget, 2025-03-01T10:00Z, fixed", "malformed"),
+    ("Last trigger review: fetch_budget, 2999-01-01T00:00Z, fixed", "holds a time in the future"),
+    (f"Last trigger review: {SECRET}, 2025-03-01T10:00Z, fixed", "names no known trigger"),
+    ("Last trigger review: rules/a.md, 2025-03-01T10:00Z, fixed", "names no known trigger"),
+    ("Last trigger review: rules/a.txt, Counting, 2025-03-01T10:00Z, fixed", "names no known trigger"),
+])
+def test_a_malformed_trigger_review_line(env, record, reason):
+    env.log([entry()], records=[record])
+    env.fails(reason, line=RECORD_LINE)
+
+
+# ---------------------------------------------------------------------------
+# The exchange folder and the results
+# ---------------------------------------------------------------------------
+
+def test_the_variable_names_the_exchange_and_the_option_wins(env):
+    env.results(KINDS[RULE][0])
+    env.log([])
+    assert env.call(option=None, variable=env.exchange).returncode == 1
+    assert env.call(option=True, variable=env.tmp / "not-there").returncode == 1
+
+
+@pytest.mark.parametrize("option, variable, reason", [
+    (None, None, "no exchange folder"),
+    (None, "", "no exchange folder"),
+    ("not-there", None, "not an existing folder"),
+    (None, "not-there", "not an existing folder"),
+])
+def test_without_an_exchange_folder_nothing_is_said(env, option, variable, reason):
+    env.log([entry()] * 20)
+    done = env.call(option=env.tmp / option if option else None,
+                    variable=env.tmp / variable if variable else variable)
+    assert done.returncode == 2 and done.stdout == ""
+    assert reason in done.stderr
+
+
+@pytest.mark.parametrize("folders", [[], ["traces"], [f"traces/{TASK_A}"], [f"traces/{TASK_A}/.partial-x"]])
+def test_a_new_clone_has_no_results_yet(env, folders):
+    for folder in folders:
+        (env.exchange / folder).mkdir(parents=True)
+    lines = run(env, 0)
+    assert NO_RESULTS in lines
+    assert f"{RULE}: 0 misses in 0 scorable hops" in lines
+
+
+def cannot_use(env, reason):
+    env.log([entry()] * 20)
+    done = env.fails(reason)
+    assert "exchange: " in done.stderr
+    return done
+
+
+def test_missing_results_beside_a_delivery(env):
+    (env.exchange / "traces" / TASK_A / "1").mkdir(parents=True)
+    cannot_use(env, "results/eval_results.json: is missing, but the exchange holds a delivery")
+
+
+def test_traces_that_cannot_be_listed(env):
+    (env.exchange / "traces").write_text("", encoding="utf-8")
+    cannot_use(env, "traces/ of the exchange cannot be read")
+
+
+def test_results_that_cannot_be_read(env):
+    env.results_path.mkdir(parents=True)
+    cannot_use(env, "results/eval_results.json: cannot be read")
+
+
+@pytest.mark.parametrize("text", ["", SECRET, "NaN", "[" * 100000], ids=["empty", "word", "nan", "deep"])
+def test_results_that_are_not_json(env, text):
+    env.write_results(text)
+    cannot_use(env, "results/eval_results.json: is not valid JSON")
+
+
+def change(path, value=None, remove=False):
+    """An edit of the results: set or remove the value at path, keys and indexes split by "/"."""
+    def edit(made):
+        *parents, last = [0 if part == "0" else part for part in path.split("/")]
+        for part in parents:
+            made = made[part]
+        if remove:
+            del made[last]
+        else:
+            made[last] = value
+    return edit
+
+
+HOP, CORRECTION = "tasks/0/hops/0", "tasks/0/corrections/0"
+USED_FIELDS = ["results_version", "coverage", "coverage/0/status", "tasks", "tasks/0/task_id", "tasks/0/hops",
+               "tasks/0/corrections", *(f"{HOP}/{key}" for key in ("hop", "worker", "time", "rules", "events")),
+               f"{HOP}/events/hop_steps", *(f"{HOP}/rules/{rule}" for rule in RULES),
+               f"{HOP}/rules/{RULE}/result",
+               *(f"{CORRECTION}/{key}" for key in ("event_id", "time", "instruction", "instruction_fault",
+                                                   "context_verdict")),
+               f"{CORRECTION}/instruction/path", f"{CORRECTION}/instruction/heading"]
+
+
+def broken(env, edit):
+    made = env.results(task(hops=hops("mmm"), corrections=[correction(1), correction(2)]))
+    # One object is used for several keys above, so copy it before one of them is edited.
+    made = json.loads(json.dumps(made))
+    edit(made)
+    env.write_results(json.dumps(made))
+
+
+@pytest.mark.parametrize("path", USED_FIELDS)
+def test_a_missing_field_is_named(env, path):
+    broken(env, change(path, remove=True))
+    cannot_use(env, f"{path} is missing")
+
+
+@pytest.mark.parametrize("path", USED_FIELDS)
+def test_a_field_of_the_wrong_type_is_named(env, path):
+    broken(env, change(path, 1.5))
+    cannot_use(env, f"{path} has the wrong type or value")
+
+
+@pytest.mark.parametrize("path, value", [
+    ("results_version", "0.2"),
+    (f"{HOP}/time", "2025-03-01T10:00:00Z"),
+    (f"{HOP}/hop", True),
+    (f"{HOP}/rules/{RULE}/result", "failed"),
+    (f"{CORRECTION}/time", None),
+    (f"{CORRECTION}/context_verdict", "maybe"),
+    (f"{CORRECTION}/instruction/heading", "two\nlines"),
+    ("tasks/0/task_id", ""),
+])
+def test_a_wrong_value_is_named(env, path, value):
+    broken(env, change(path, value))
+    cannot_use(env, f"{path} has the wrong type or value")
+
+
+def test_an_unknown_rule_is_not_passed_over(env):
+    broken(env, change(f"{HOP}/rules/new_rule", {"result": "miss", "reason": SECRET, "steps": []}))
+    cannot_use(env, f"{HOP}/rules holds a rule that this script does not know")
+
+
+@pytest.mark.parametrize("text", ["[]", "1", "null"])
+def test_results_that_are_not_an_object(env, text):
+    env.write_results(text)
+    cannot_use(env, "the top value is not an object")
