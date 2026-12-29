@@ -46,7 +46,7 @@ The flow diagram and worker table are in the [`README`](../README.md#how-it-work
 
    - It makes the settings, the `.mcp.json` files, the source registries and the logs from the tracked templates, fills in your paths and user ID, and lists what is left to do.
    - It installs nothing and never changes a file that exists, so you can run it again at any time. `--dry-run` only shows what it would do.
-   - Both folders are required. Clone harness-evals first. `--exchange` is the folder the two repos share; the setup makes it if its parent exists. Neither may lie inside the other or inside this repo.
+   - Both folders are required. Clone harness-evals first: `git clone https://github.com/m-lanoil/agent-harness-evals.git`. `--exchange` is the folder the two repos share; the setup makes it if its parent exists. Neither may lie inside the other or inside this repo.
    - A line that starts with `!` needs your attention, and the exit code is then 1. Exit code 2 means that nothing was written.
 4. **Add your sources.** Put the documentation addresses that workers may fetch into `libraries.json`, `clis.json` and `other_sources.json` in `servers/docs_fetcher/`. They start empty.
 5. **Add names to `logs/trace_denylist.txt`** that must not be in a trace export, such as clients and people. The file says what belongs in it.
