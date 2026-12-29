@@ -83,10 +83,9 @@ Before saving a kb file, confirm the fetched page matches what the brief or regi
 ### Token Budget Protocol
 1. **Pre-task declaration** — fetch budget and any approved URLs for non-registered sources are specified in the task brief. Do not re-declare mid-task — proceed within the budget given.
 2. **Budget conflict** — if required fetches exceed the budget, complete best-effort within budget and flag the shortfall in self-critique. Do not halt mid-task.
-3. **Checkpoint rule** — every 3 fetch calls, call `get_fetch_stats`. If budget is nearly exhausted, stop fetching and proceed with what's been grounded.
-4. **Large-fetch gate** — `crawl_docs` must be explicitly listed in the task brief with URL and `max_pages` — do not use it unless specified.
-5. **Budget cap** — the routing prompt's suggested fetch budget is a hard cap. Do not exceed it — flag in self-critique if budget runs out.
-6. **Context pressure** — if your session was summarized mid-task, or you had to re-read material you had already processed, say so in self-critique.
+3. **Large-fetch gate** — `crawl_docs` must be explicitly listed in the task brief with URL and `max_pages` — do not use it unless specified.
+4. **Budget cap** — the routing prompt's suggested fetch budget is a hard cap. Do not exceed it — flag in self-critique if budget runs out.
+5. **Context pressure** — if your session was summarized mid-task, or you had to re-read material you had already processed, say so in self-critique.
 
 ### Handoff Rule
 When you identify a dependency on another worker mid-task — or when your task is complete and further work requires a different mandate — do not generate a routing prompt for that worker yourself. The Orchestrator is responsible for all routing decisions and prompt construction.
