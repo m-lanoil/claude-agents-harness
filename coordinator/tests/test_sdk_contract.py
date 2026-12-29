@@ -55,7 +55,7 @@ WORKERS = ("developer", "architect", "content", "researcher", "scout")
 # Fields each builder passes to ClaudeAgentOptions(...), by keyword.
 WORKER_PASSED = {
     "allowed_tools", "mcp_servers", "permission_mode", "cwd", "resume", "settings",
-    "hooks", "include_hook_events",
+    "env", "hooks", "include_hook_events",
 }
 VALIDATOR_PASSED = {"allowed_tools", "mcp_servers", "permission_mode", "cwd", "setting_sources"}
 

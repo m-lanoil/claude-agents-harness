@@ -574,11 +574,24 @@ class _ContextSignals:
         return [f"- Guards: zeroed usage: {zeroed}; ConversationResetMessage: {reset}"]
 
 
+# The brief's own budget line, as in ROUTING_PROMPT_PROTOCOL.md. Same pattern as
+# SUGGESTED_BUDGET in scripts/hop_close.py, so the enforced and the recorded budget agree.
+_SUGGESTED_BUDGET = (r"^[ \t]*(?:(?:[-*+]|[0-9]+[.)])[ \t]+)?[*_]*suggested fetch budget[*_]*:"
+                     r"[ \t*_]*([0-9]+)")
+
+
+def _fetch_budget(prompt: str) -> Optional[int]:
+    """The number on the prompt's "Suggested fetch budget: N" line, or None without one."""
+    match = re.search(_SUGGESTED_BUDGET, prompt, flags=re.IGNORECASE | re.MULTILINE)
+    return int(match.group(1)) if match else None
+
+
 async def _invoke_worker(
     worker_name: str,
     full_prompt: str,
     resume_session: Optional[str] = None,
     signals: Optional[_ContextSignals] = None,
+    max_urls: Optional[int] = None,
 ) -> tuple[str, Optional[str], Optional[str]]:
     """Stream worker output; return (raw_text, session_id, error_detail).
 
@@ -593,8 +606,9 @@ async def _invoke_worker(
     from the exception. Any other exception propagates.
     signals: when given, every message is also passed to signals.observe() and
     the options to signals.attach_options(); neither can raise.
+    max_urls: the fetch cap for this session, or None for no cap.
     """
-    options = build_options(worker_name, resume=resume_session)
+    options = build_options(worker_name, resume=resume_session, max_urls=max_urls)
     if signals is not None:
         signals.attach_options(options)
     result_text = ""
@@ -792,6 +806,7 @@ async def _run_single_hop(
     resume_session: Optional[str] = None,
     brief_record: Optional[_BriefRecord] = None,
     prompt_kind: str = _KIND_ROUTING,
+    max_urls: Optional[int] = None,
 ) -> tuple[Optional[AcceptanceResult], WorkerResult]:
     """Invoke worker once; parse result; run acceptance check.
 
@@ -807,13 +822,14 @@ async def _run_single_hop(
     brief_record: when given, full_prompt is recorded under prompt_kind before
     the worker is invoked, and the worker's return plus its context-use signals
     are recorded as a result entry once it has been parsed.
+    max_urls: the fetch cap for this worker session, or None for no cap.
     """
     signals: Optional[_ContextSignals] = None
     if brief_record is not None:
         brief_record.record(prompt_kind, full_prompt)
         signals = _ContextSignals()
     raw_text, session_id, error_detail = await _invoke_worker(
-        routing.worker, full_prompt, resume_session, signals=signals
+        routing.worker, full_prompt, resume_session, signals=signals, max_urls=max_urls
     )
 
     # An SDK error result is malformed whatever its text says: the return block
@@ -1036,9 +1052,14 @@ async def _run_hop_handling_blocks(
     block-resume cap was exceeded). `budget` is shared by every call for the hop.
     brief_record: when given, full_prompt is recorded under prompt_kind and every
     blocked-fetch resume prompt is recorded as well, each before its worker call.
+    The fetch budget in full_prompt caps every worker session started here, resumed ones
+    included; each session counts from zero.
     """
+    max_urls = _fetch_budget(full_prompt)
+    print("Fetch cap: " + (f"{max_urls} distinct URL(s)" if max_urls is not None
+                           else "none (no 'Suggested fetch budget: N' line in the prompt)"))
     check, result = await _run_single_hop(
-        routing, full_prompt, resume_session, brief_record, prompt_kind
+        routing, full_prompt, resume_session, brief_record, prompt_kind, max_urls
     )
     while result.status == "blocked":
         if budget.used >= _MAX_BLOCK_RESUMES:
@@ -1069,7 +1090,7 @@ async def _run_hop_handling_blocks(
         budget.used += 1
         check, result = await _run_single_hop(
             routing, resume_prompt, resume_session=result.session_id,
-            brief_record=brief_record, prompt_kind=_KIND_RESUME,
+            brief_record=brief_record, prompt_kind=_KIND_RESUME, max_urls=max_urls,
         )
     return check, result
 

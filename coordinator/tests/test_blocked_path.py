@@ -106,7 +106,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator, "query", fake_query)
     monkeypatch.setattr(
         orchestrator, "build_options",
-        lambda worker, resume=None: {"worker": worker, "resume": resume},
+        lambda worker, resume=None, max_urls=None: {
+            "worker": worker, "resume": resume, "max_urls": max_urls},
     )
     monkeypatch.setattr(orchestrator, "build_validator_options", lambda: {"validator": True})
     # `input` is not a module attribute, so raising=False; the module-level name
@@ -515,3 +516,13 @@ def test_execute_chain_resumes_then_runs_acceptance_and_validator_once(env, monk
     assert len(env.calls) == 3
     assert env.calls[1]["options"]["resume"] == "s1"  # worker resumed
     assert env.calls[2]["options"] == {"validator": True}  # Validator only at the end
+
+
+def test_a_resumed_session_keeps_the_fetch_cap(env):
+    env.responses = [("s1", _blocked(SRC_A)), ("s1", env.complete())]
+    env.inputs = ["3"]
+    outcome = asyncio.run(orchestrator._run_hop_handling_blocks(
+        env.routing, "Suggested fetch budget: 2 sources.", orchestrator._BlockBudget()
+    ))
+    assert outcome[0].passed
+    assert [call["options"]["max_urls"] for call in env.calls] == [2, 2]

@@ -122,7 +122,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator, "query", fake_query)
     monkeypatch.setattr(
         orchestrator, "build_options",
-        lambda worker, resume=None: {"worker": worker, "resume": resume},
+        lambda worker, resume=None, max_urls=None: {
+            "worker": worker, "resume": resume, "max_urls": max_urls},
     )
     monkeypatch.setattr(orchestrator, "build_validator_options", lambda: {"validator": True})
     monkeypatch.setattr(orchestrator, "input", fake_input, raising=False)
@@ -282,7 +283,7 @@ def test_correction_prompt_content_and_session_resume(env):
     assert _handle(env, _vr("fail", [CRITICAL, MINOR], summary="needs work")) is True
 
     worker_call, validator_call = env.calls
-    assert worker_call["options"] == {"worker": "developer", "resume": "s1"}
+    assert worker_call["options"] == {"worker": "developer", "resume": "s1", "max_urls": None}
     prompt = worker_call["prompt"]
     assert "the original task" in prompt  # base routing prompt rebuilt
     assert f"Expected output: {env.deliverable}" in prompt

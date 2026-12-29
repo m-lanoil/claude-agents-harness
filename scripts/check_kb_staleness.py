@@ -15,6 +15,7 @@ KB_DIRS = {
     "developer": PROJECT_ROOT / "workers/developer/kb",
     "architect": PROJECT_ROOT / "workers/architect/kb",
     "content": PROJECT_ROOT / "workers/content/kb",
+    "researcher": PROJECT_ROOT / "workers/researcher/kb",
     "servers": PROJECT_ROOT / "servers/kb",
 }
 

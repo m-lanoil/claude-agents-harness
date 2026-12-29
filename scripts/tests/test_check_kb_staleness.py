@@ -284,3 +284,12 @@ def test_fresh_file_with_refreshed_list_is_not_logged(stale_mod, capsys):
     assert capsys.readouterr().out == "All kb files current as of 2026-11-14.\n"
     assert CLEAN_LINE in stale_mod.log_path.read_text()
     assert stale_mod.notified == []
+
+
+def test_every_kb_folder_of_the_repo_is_scanned():
+    source = Path(__file__).resolve().parents[1] / "check_kb_staleness.py"
+    root = source.parents[1]
+    folders = {path.relative_to(root).as_posix() for path in root.glob("workers/*/kb")} | {"servers/kb"}
+    text = source.read_text()
+    assert [folder for folder in sorted(folders) if f'PROJECT_ROOT / "{folder}"' not in text] == []
+    assert 'PROJECT_ROOT / "workers/researcher/kb"' in text
