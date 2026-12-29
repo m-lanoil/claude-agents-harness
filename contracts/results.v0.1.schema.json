@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Harness eval results, results_version 0.1",
-  "description": "DRAFT: this format may change without a new version until the harness first reads it. One JSON file holds the eval results of every task in the exchange and is replaced as a whole. It holds facts only: no thresholds and no advice. Every figure keeps the event_ids it came from. Null means unknown, never zero. contracts/EXCHANGE.md says where the file is and how to read it.",
+  "description": "Frozen since 2026-12-29, when the harness first read it: a change needs a new version. One JSON file holds the eval results of every task in the exchange and is replaced as a whole. It holds facts only: no thresholds and no advice. Every figure keeps the event_ids it came from. Null means unknown, never zero. contracts/EXCHANGE.md says where the file is and how to read it.",
   "type": "object",
   "additionalProperties": false,
   "required": [
