@@ -34,7 +34,7 @@ flowchart TD
 - **Agent SDK coordinator.** Hop sequencing, a 3-part acceptance check (file exists, required sections, self-critique present; Word, PowerPoint, Excel and PDF files are read for the section scan), a read-only Validator and human gates (`coordinator/`).
 - **Test suite and CI.** One command runs seven offline suites, each in its own `uv` environment (`scripts/run_tests.py`); a workflow runs it on push and pull request (`.github/workflows/tests.yml`); template tests check that config templates parse and agree with the Workers table (`tests/test_templates.py`).
 - **Document files.** The Content worker uses the `document-skills` plugin for PDF, Word, PowerPoint and Excel (`workers/content/`, manual mode); `doc_render` renders and recalculates the Office files, because LibreOffice does not run inside the worker sandbox.
-- **Trace contract.** A JSON Schema contract with valid and invalid fixtures for task trace events (`contracts/`); live event capture at each owner gate, a hop-close rebuild of each hop from its coordinator record or session transcripts, and a cleaned export bundle with sha256-hashed artifacts and a transcript cross-check for missed gates, delivered to a folder shared with the separate harness-evals repo, which writes eval results back; the Track-record rows of v0.3 tasks are built from those results (`scripts/build_track_record.py`); since v0.2 a step list per hop with the file changes of each shell command, a checks list and context use per reply with compactions (`scripts/trace_event.py`, `scripts/hop_close.py`, `scripts/export_trace.py`, `scripts/capture_steps.py`). Since v0.3 each correction also names the instruction behind the fault. v0.1 used on four tasks, v0.2 on seven, v0.3 on four (`docs/STATUS.md`).
+- **Trace contract.** A JSON Schema contract with valid and invalid fixtures for task trace events (`contracts/`); live event capture at each owner gate, a hop-close rebuild of each hop from its coordinator record or session transcripts, and a cleaned export bundle with sha256-hashed artifacts and a transcript cross-check for missed gates, delivered to a folder shared with the separate [harness-evals](https://github.com/m-lanoil/agent-harness-evals) repo, which writes eval results back; the Track-record rows of v0.3 tasks are built from those results (`scripts/build_track_record.py`); since v0.2 a step list per hop with the file changes of each shell command, a checks list and context use per reply with compactions (`scripts/trace_event.py`, `scripts/hop_close.py`, `scripts/export_trace.py`, `scripts/capture_steps.py`). Since v0.3 each correction also names the instruction behind the fault. v0.1 used on four tasks, v0.2 on seven, v0.3 on four (`docs/STATUS.md`).
 - **Grounding, import, docs state, revisit and brief checkers.** A grounding quote checker (`scripts/check_grounding.py`) and an import-versus-kb checker (`scripts/check_imports.py`), run by hand at acceptance; a read-only docs state checker (`scripts/check_docs_state.py`) that starts each docs refresh; a check at task start for a due Track-record revisit or worker review, and for each rule or instruction that the eval results show needs a review (`scripts/check_revisit_due.py`); and a check of a brief's stated facts before the owner sees it (`scripts/check_brief_facts.py`).
 
 ## Evidence
@@ -67,7 +67,7 @@ What is not shown, including success rates, cost per task and any end-to-end pip
 - `.claude/`: settings templates for the root session (hooks, enabled servers).
 - `.github/`: CI workflow and pull request template.
 - `coordinator/`: Agent SDK coordinator, its README and offline tests.
-- `contracts/`: pinned copies of the trace data contract (JSON Schema) with its fixtures and of the eval results schema; the main copies live in the separate harness-evals repo.
+- `contracts/`: pinned copies of the trace data contract (JSON Schema) with its fixtures and of the eval results schema; the main copies live in the separate [harness-evals](https://github.com/m-lanoil/agent-harness-evals) repo.
 - `docs/`: operator guide, status and the protocols run from a root session.
 - `logs/`: blank templates of the gitignored runtime logs, plus the ephemeral task-log protocol.
 - `output/`: placeholder folders for gitignored deliverables, plus an archive template.
@@ -84,6 +84,10 @@ Setup, operating modes, current state, the build-out timeline and design rationa
 ## Credits
 
 5-phase pipeline contributed by Bao Nguyen (@BaoTNguyen) (f203d78, e1d54b4, cb9688b).
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).
 
 ## Author
 
