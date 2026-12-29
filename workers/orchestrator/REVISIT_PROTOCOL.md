@@ -26,7 +26,7 @@ triggered_when: "check_revisit_due.py names a trigger at task start"
 | A rule missed in 3 of its last 5 scorable hops | That rule |
 | The same instruction in 2 corrections | That instruction |
 | A second context-pressure event | Task sizing |
-| 3 entries with subagents | Subagent use, and the four gaps in what the trace shows about it |
+| 3 entries with subagents | Subagent use, and the trace gaps listed under "Revisit" in `docs/STATUS.md` |
 | 20 entries since the last full revisit | Everything, including the thresholds and whether earlier fixes held; closed with the `Last revisit` line |
 
 A narrow review does not restart the 20-entry count. A full revisit does not clear the rule, instruction or context triggers: write a `Last trigger review` line for each one it covered.
