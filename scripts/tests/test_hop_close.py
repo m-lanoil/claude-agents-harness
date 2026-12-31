@@ -516,8 +516,8 @@ def test_list_candidates_rejects_a_reversed_window(hc, env, capsys):
 
 @pytest.mark.parametrize("path, expected", [
     ("/Users/someone/resume-test", "-Users-someone-resume-test"),
-    ("/Users/someone/Desktop/personal/repo-claude-agents/claude_agents",
-     "-Users-someone-Desktop-personal-repo-claude-agents-claude-agents"),
+    ("/Users/someone/Desktop/projects/agent_harness",
+     "-Users-someone-Desktop-projects-agent-harness"),
     ("/a b/c.d", "-a-b-c-d"),
 ])
 def test_slug(hc, path, expected):

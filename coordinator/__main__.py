@@ -7,7 +7,7 @@ from .orchestrator import run
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="python -m coordinator",
-        description="Coordinator — automated orchestration loop for claude_agents.",
+        description="Coordinator — automated orchestration loop for claude-agents-harness.",
     )
     parser.add_argument(
         "task",

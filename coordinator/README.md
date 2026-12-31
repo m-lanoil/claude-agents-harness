@@ -1,6 +1,6 @@
 # coordinator/
 
-Automated orchestration loop for the `claude_agents` multi-agent harness.
+Automated orchestration loop for the `claude-agents-harness` multi-agent harness.
 Behaviour and design decisions are documented below.
 
 ## How to run
